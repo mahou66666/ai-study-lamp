@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.db
+.env
+
+# Node
+node_modules/
+dist/
+
+# PlatformIO
+.pio/
+.pioenvs/
+
+# Claude Code
+.claude/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Sensitive
+hardware/src/config.h
+*.pem
