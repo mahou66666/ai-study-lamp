@@ -1,8 +1,8 @@
 <template>
   <div class="ai-chat">
     <!-- AI 离线降级提示条 -->
-    <div v-if="aiOffline" class="offline-banner">
-      AI 助手暂时离线，部分功能不可用
+    <div v-if="aiOffline || !deviceOnline" class="offline-banner">
+      {{ offlineBannerText }}
       <button class="banner-close" @click="aiOffline = false" aria-label="关闭">✕</button>
     </div>
 
@@ -110,7 +110,7 @@
 
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted, inject } from 'vue'
-import { chatWithAI } from '../api/index.js'
+import { chatWithAI, getPresetMessages } from '../api/index.js'
 import { IconMessage } from '../icons/index.js'
 
 const deviceOnline = inject('deviceOnline', ref(true))
@@ -121,6 +121,9 @@ const waiting = ref(false)
 const listening = ref(false)
 const aiOffline = ref(false)
 const msgContainer = ref(null)
+const offlinePresets = ref([
+  '抱歉，我暂时无法连接到服务器。先休息一下眼睛，看看远方吧。',
+])
 
 let failCount = 0
 let recognition = null
@@ -137,6 +140,20 @@ const quickReplies = ref([
 ])
 
 const canSend = computed(() => inputText.value.trim() && !waiting.value)
+const offlineBannerText = computed(() =>
+  deviceOnline.value
+    ? 'AI 助手暂时离线，已启用预设建议'
+    : '后端服务暂时离线，已启用预设建议'
+)
+
+const MODE_LABELS = {
+  focus_white: '专注白光',
+  night_warm: '夜间暖光',
+  eye_care: '护眼补光',
+  relax_breath: '放松呼吸',
+  alert_blink: '提醒闪烁',
+  eco_dim: '节能模式',
+}
 
 function getTime() {
   const d = new Date()
@@ -199,7 +216,9 @@ async function send(text) {
     messages.value.push({
       role: 'assistant',
       content: replyText,
-      meta: lightMode || brightness ? `灯光已调至 ${lightMode || '自定义'} · 亮度 ${brightness || '--'}` : null,
+      meta: lightMode || brightness !== undefined
+        ? `灯光已调至 ${MODE_LABELS[lightMode] || lightMode || '自定义'} · 亮度 ${brightness ?? '--'}`
+        : null,
       time: getTime(),
     })
 
@@ -210,10 +229,7 @@ async function send(text) {
     if (failCount >= 2) {
       aiOffline.value = true
     }
-    const presets = [
-      '抱歉，我暂时无法连接到服务器，但你可以继续学习，我会在恢复后给你建议。',
-      '网络似乎不太稳定，休息一下眼睛，看看远方吧。',
-    ]
+    const presets = offlinePresets.value
     messages.value.push({
       role: 'assistant',
       content: presets[Math.floor(Math.random() * presets.length)],
@@ -283,8 +299,16 @@ function toggleVoice() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   initVoice()
+  try {
+    const data = await getPresetMessages()
+    if (Array.isArray(data.messages) && data.messages.length > 0) {
+      offlinePresets.value = data.messages
+    }
+  } catch {
+    // Keep the local fallback when the preset API is unavailable.
+  }
 })
 
 onUnmounted(() => {

@@ -6,26 +6,9 @@ This separation keeps latency low and avoids unnecessary LLM calls.
 """
 
 from dataclasses import dataclass
-from enum import Enum
 
-
-class StudyState(str, Enum):
-    IDLE = "idle"
-    FOCUS = "focus"
-    NIGHT = "night"
-    RELAX = "relax"
-    REMIND = "remind"
-    AWAY = "away"
-    REST = "rest"
-
-
-class LightMode(str, Enum):
-    FOCUS = "focus"
-    NIGHT = "night"
-    SUPPLEMENT = "supplement"
-    RELAX = "relax"
-    REMIND = "remind"
-    ECO = "eco"
+from app.schemas.enums import StudyState, LightMode
+from app.utils.timeutil import get_beijing_hour, utcnow
 
 
 @dataclass
@@ -49,64 +32,74 @@ class RuleEngine:
     NIGHT_END_HOUR = 6
     FOCUS_DROP_THRESHOLD = 120  # seconds of distraction before alert
 
-    def evaluate(self, snapshot: SensorSnapshot) -> list[dict]:
+    def __init__(self):
+        self._last_rest_remind: dict[int, int] = {}  # session_id → 上次提醒时的 duration
+
+    def evaluate(self, snapshot: SensorSnapshot, session_id: int | None = None) -> list[dict]:
         """Evaluate sensor snapshot and return list of actions to take."""
         actions = []
 
-        # 1. Away detection (highest priority)
+        # 1. Away detection (highest priority, 命中即返回)
         if not snapshot.user_present:
             actions.append({
                 "type": "light_control",
-                "mode": LightMode.ECO,
+                "mode": LightMode.ECO_DIM.value,
                 "brightness": 0,
                 "reason": "用户离座，进入节能模式",
             })
             actions.append({
                 "type": "state_change",
-                "state": StudyState.AWAY,
+                "state": StudyState.AWAY.value,
             })
             return actions  # Skip other checks when away
 
-        # 2. Head-down alert
+        # 规则按优先级从低到高执行，高优先级写最后（覆盖低优先级）
+        # 优先级: away > posture_warn > rest_remind > eye_care
+
+        # 2. Low light supplement (最低优先)
+        if snapshot.ambient_light < self.LOW_LIGHT_THRESHOLD:
+            actions.append({
+                "type": "light_control",
+                "mode": LightMode.EYE_CARE.value,
+                "brightness": 220,
+                "effect": "stable",
+                "reason": f"环境光照{snapshot.ambient_light}lux，低于{self.LOW_LIGHT_THRESHOLD}lux，自动补光",
+            })
+
+        # 3. Study rest reminder
+        if session_id and snapshot.study_duration > 0:
+            last_remind = self._last_rest_remind.get(session_id, -60)
+            if (snapshot.study_duration >= self.STUDY_REST_THRESHOLD
+                and snapshot.study_duration - last_remind >= self.STUDY_REST_THRESHOLD):
+                actions.append({
+                    "type": "light_control",
+                    "mode": LightMode.RELAX_BREATH.value,
+                    "brightness": 100,
+                    "effect": "breathing",
+                    "reason": f"已连续学习{snapshot.study_duration}分钟，建议休息",
+                })
+                actions.append({
+                    "type": "state_change",
+                    "state": StudyState.REST_REMIND.value,
+                })
+                self._last_rest_remind[session_id] = snapshot.study_duration
+
+        # 4. Head-down alert (高优先级，最后写覆盖低优先)
         if snapshot.head_down and snapshot.head_down_duration >= self.HEAD_DOWN_THRESHOLD:
             actions.append({
                 "type": "light_control",
-                "mode": LightMode.REMIND,
-                "brightness": 180,
+                "mode": LightMode.ALERT_BLINK.value,
+                "brightness": 255,
                 "effect": "blink",
                 "reason": "低头过久提醒",
             })
             actions.append({
                 "type": "state_change",
-                "state": StudyState.REMIND,
-            })
-
-        # 3. Study rest reminder
-        if snapshot.study_duration > 0 and snapshot.study_duration % self.STUDY_REST_THRESHOLD == 0:
-            actions.append({
-                "type": "light_control",
-                "mode": LightMode.RELAX,
-                "brightness": 120,
-                "effect": "warm_breathing",
-                "reason": f"已连续学习 {snapshot.study_duration} 分钟，建议休息",
-            })
-            actions.append({
-                "type": "state_change",
-                "state": StudyState.REST,
-            })
-
-        # 4. Low light supplement
-        if snapshot.ambient_light < self.LOW_LIGHT_THRESHOLD:
-            actions.append({
-                "type": "light_control",
-                "mode": LightMode.SUPPLEMENT,
-                "brightness": 220,
-                "effect": "stable",
-                "reason": f"桌面光照 {snapshot.ambient_light} lux，偏暗，自动补光",
+                "state": StudyState.POSTURE_WARN.value,
             })
 
         # 5. Night mode suggestion
-        if snapshot.is_night_time and snapshot.ambient_light > 0:
+        if snapshot.is_night_time:
             actions.append({
                 "type": "suggestion",
                 "message": "已进入夜间时段，建议切换到夜间低打扰模式",
@@ -116,6 +109,5 @@ class RuleEngine:
 
     def is_night_time(self) -> bool:
         """Check if current hour falls in night range."""
-        from datetime import datetime
-        hour = datetime.utcnow().hour + 8  # UTC+8 for China
+        hour = get_beijing_hour(utcnow())
         return hour >= self.NIGHT_START_HOUR or hour < self.NIGHT_END_HOUR

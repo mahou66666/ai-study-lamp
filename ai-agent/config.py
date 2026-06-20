@@ -26,3 +26,7 @@ HEAD_DOWN_Y_RATIO = 0.65
 
 # Focus detection
 FOCUS_DISTRACTION_THRESHOLD = 120  # seconds of looking away before alert
+
+# Upload throttling
+VISION_HEARTBEAT_SECONDS = 2.0
+FOCUS_SCORE_UPLOAD_DELTA = 10

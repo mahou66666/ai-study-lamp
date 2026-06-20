@@ -31,12 +31,12 @@
           @click="switchMode(m.key)"
         >
           <span class="mode-icon">
-            <svg v-if="m.key === 'focus'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
-            <svg v-if="m.key === 'night'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            <svg v-if="m.key === 'focus_white'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
+            <svg v-if="m.key === 'night_warm'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             <svg v-if="m.key === 'eye_care'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-            <svg v-if="m.key === 'relax'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path><path d="M8 12h8"></path></svg>
-            <svg v-if="m.key === 'alert'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-            <svg v-if="m.key === 'eco'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M14 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 14 2z"></path></svg>
+            <svg v-if="m.key === 'relax_breath'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path><path d="M8 12h8"></path></svg>
+            <svg v-if="m.key === 'alert_blink'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+            <svg v-if="m.key === 'eco_dim'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M14 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 14 2z"></path></svg>
           </span>
           <span class="mode-name">{{ m.label }}</span>
           <span class="mode-bar" :style="{ width: (m.brightness / 255) * 100 + '%' }"></span>
@@ -70,7 +70,7 @@
           :key="c.key"
           class="color-btn"
           :style="{ background: c.hex }"
-          :class="{ active: c.key === currentColor, light: c.key === 'white' || c.key === 'cool' }"
+          :class="{ active: c.hex === currentColor, light: c.key === 'white' || c.key === 'cool' }"
           @click="switchColor(c.key)"
           :aria-label="c.label"
         ></button>
@@ -80,17 +80,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getLightStatus, controlLight } from '../api/index.js'
+import { LIGHT_MODES } from '../contracts.js'
 
-const modes = [
-  { key: 'focus', label: '专注白光', brightness: 200, color: 'white', desc: '冷白光' },
-  { key: 'night', label: '夜间暖光', brightness: 120, color: 'warm', desc: '暖黄光' },
-  { key: 'eye_care', label: '护眼补光', brightness: 180, color: 'warm', desc: '柔和暖白' },
-  { key: 'relax', label: '放松呼吸', brightness: 100, color: 'blue', desc: '蓝紫光' },
-  { key: 'alert', label: '提醒闪烁', brightness: 255, color: 'red', desc: '红光闪烁' },
-  { key: 'eco', label: '节能模式', brightness: 40, color: 'white', desc: '最低亮度' },
-]
+const modes = LIGHT_MODES
 
 const colorOptions = [
   { key: 'white', hex: '#ffffff', label: '白色' },
@@ -101,14 +95,19 @@ const colorOptions = [
   { key: 'blue', hex: '#4488ff', label: '蓝色' },
 ]
 
-const currentMode = ref('focus')
-const currentColor = ref('white')
+const currentMode = ref('focus_white')
+const currentColor = ref('#ffffff')
 const brightness = ref(180)
 const errorMsg = ref('')
 const persistentError = ref('')
 const failCount = ref(0)
 const debounceTimer = ref(null)
-const previousState = ref({ mode: 'focus', color: 'white', brightness: 180 })
+const previousState = ref({
+  mode: 'focus_white',
+  color: '#ffffff',
+  brightness: 180,
+  effect: 'stable',
+})
 
 const currentModeLabel = computed(() => {
   const found = modes.find((m) => m.key === currentMode.value)
@@ -116,8 +115,7 @@ const currentModeLabel = computed(() => {
 })
 
 const colorHex = computed(() => {
-  const found = colorOptions.find((c) => c.key === currentColor.value)
-  return found ? found.hex : '#ffffff'
+  return currentColor.value
 })
 
 const previewStyle = computed(() => ({
@@ -131,8 +129,13 @@ const glowStyle = computed(() => ({
 }))
 
 async function sendControl(params) {
+  const payload = {
+    ...params,
+    source: 'manual',
+    reason: '前端手动控制',
+  }
   try {
-    await controlLight(params)
+    await controlLight(payload)
     failCount.value = 0
     persistentError.value = ''
     errorMsg.value = ''
@@ -159,7 +162,12 @@ async function switchMode(modeKey) {
   currentMode.value = modeKey
   currentColor.value = found.color
   brightness.value = found.brightness
-  await sendControl({ mode: modeKey, color: found.color, brightness: found.brightness })
+  await sendControl({
+    mode: modeKey,
+    color: found.color,
+    brightness: found.brightness,
+    effect: found.effect,
+  })
 }
 
 function onBrightnessInput(e) {
@@ -167,26 +175,48 @@ function onBrightnessInput(e) {
   brightness.value = val
   if (debounceTimer.value) clearTimeout(debounceTimer.value)
   debounceTimer.value = setTimeout(() => {
-    sendControl({ mode: currentMode.value, color: currentColor.value, brightness: val })
+    const mode = modes.find((item) => item.key === currentMode.value)
+    sendControl({
+      mode: currentMode.value,
+      color: currentColor.value,
+      brightness: val,
+      effect: mode?.effect || 'stable',
+    })
   }, 300)
 }
 
 async function switchColor(colorKey) {
-  if (colorKey === currentColor.value) return
-  currentColor.value = colorKey
-  await sendControl({ mode: currentMode.value, color: colorKey, brightness: brightness.value })
+  const selected = colorOptions.find((item) => item.key === colorKey)
+  if (!selected || selected.hex === currentColor.value) return
+  currentColor.value = selected.hex
+  const mode = modes.find((item) => item.key === currentMode.value)
+  await sendControl({
+    mode: currentMode.value,
+    color: selected.hex,
+    brightness: brightness.value,
+    effect: mode?.effect || 'stable',
+  })
 }
 
 onMounted(async () => {
   try {
     const status = await getLightStatus()
-    currentMode.value = status.mode || 'focus'
-    currentColor.value = status.color || 'white'
+    currentMode.value = status.mode || 'focus_white'
+    currentColor.value = status.color || '#ffffff'
     brightness.value = status.brightness ?? 180
-    previousState.value = { mode: currentMode.value, color: currentColor.value, brightness: brightness.value }
+    previousState.value = {
+      mode: currentMode.value,
+      color: currentColor.value,
+      brightness: brightness.value,
+      effect: status.effect || 'stable',
+    }
   } catch {
     // 使用默认值
   }
+})
+
+onUnmounted(() => {
+  if (debounceTimer.value) clearTimeout(debounceTimer.value)
 })
 </script>
 

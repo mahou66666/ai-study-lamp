@@ -87,7 +87,8 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { getStudyStatus, startStudy, endStudy } from '../api/index.js'
+import { getStudyStatus, startStudy, endStudy, updateStudyState } from '../api/index.js'
+import { normalizeStudyStatus } from '../contracts.js'
 
 const status = ref({
   state: 'idle',
@@ -152,13 +153,10 @@ const timerSubLabel = computed(() => {
 async function poll() {
   try {
     const data = await getStudyStatus()
-    status.value = {
-      state: data.state || data.studyState || 'idle',
-      durationSec: data.durationSec ?? data.duration ?? data.studyDuration ?? 0,
-      lightLux: data.lightLux ?? data.ambientLight ?? 0,
-      personPresent: data.personPresent !== undefined ? data.personPresent : data.userPresent !== false,
-      headDown: data.headDown || false,
-    }
+    const normalized = normalizeStudyStatus(data)
+    status.value = normalized
+    suggestion.value = normalized.suggestion
+    suggestionType.value = 'info'
     lastDataTime = Date.now()
     dataStale.value = false
     loading.value = false
@@ -194,8 +192,7 @@ async function handleStart() {
   loadingAction.value = true
   try {
     await startStudy()
-    status.value.durationSec = 0
-    status.value.state = 'focus'
+    await poll()
     showSuggestion('已进入专注学习模式，加油！', 'success')
   } catch {
     showSuggestion('启动失败，请检查设备连接', 'error')
@@ -208,8 +205,7 @@ async function handleEnd() {
   try {
     await endStudy()
     const totalMin = Math.floor(status.value.durationSec / 60)
-    status.value.state = 'idle'
-    status.value.durationSec = 0
+    await poll()
     showSuggestion(`学习结束，共 ${totalMin} 分钟，辛苦了！`, 'success')
   } catch {
     showSuggestion('结束失败，请重试', 'error')
@@ -217,9 +213,16 @@ async function handleEnd() {
   loadingAction.value = false
 }
 
-function handleRelax() {
-  status.value.state = 'relax'
-  showSuggestion('休息一下吧，灯光已切换为暖色放松模式', 'info')
+async function handleRelax() {
+  loadingAction.value = true
+  try {
+    await updateStudyState('relax')
+    await poll()
+    showSuggestion('休息一下吧，灯光已切换为暖色放松模式', 'success')
+  } catch {
+    showSuggestion('切换放松模式失败，请重试', 'error')
+  }
+  loadingAction.value = false
 }
 
 onMounted(() => {

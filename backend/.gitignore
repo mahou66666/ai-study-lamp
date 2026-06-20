@@ -1,0 +1,27 @@
+# Environment variables
+.env
+
+# Database
+*.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Migration
+alembic/versions/*.py
+!alembic/versions/001_initial_schema.py

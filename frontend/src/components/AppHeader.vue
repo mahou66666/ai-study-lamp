@@ -27,9 +27,9 @@ const connectionState = computed(() => {
 })
 
 const connectionLabel = computed(() => {
-  if (connectionState.value === 'connected') return '已连接'
-  if (connectionState.value === 'connecting') return '连接中'
-  return '离线'
+  if (connectionState.value === 'connected') return '服务已连接'
+  if (connectionState.value === 'connecting') return '服务连接中'
+  return '服务离线'
 })
 
 const dotColor = computed(() => {

@@ -1,62 +1,103 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
 
 from app.database import get_db
 from app.models.study import LightControlLog
+from app.schemas.response import APIResponse, ErrorCode, error_response
+from app.schemas.light import LightControl, LightStatus
+from app.services.light_service import LightService, light_service
 
 router = APIRouter(prefix="/api/light", tags=["light"])
 
 
-class LightControl(BaseModel):
-    mode: str = "focus"  # focus/night/supplement/relax/remind/eco
-    color: str = "white"
-    brightness: int = 180
-    effect: str = "stable"
-    source: str = "rule"  # rule/ai/manual
-    reason: str | None = None
+def get_light_service() -> LightService:
+    """依赖注入：获取灯光服务单例。"""
+    return light_service
 
 
-class LightStatus(BaseModel):
-    mode: str = "focus"
-    color: str = "white"
-    brightness: int = 180
-    effect: str = "stable"
+@router.post("/control", response_model=APIResponse[dict])
+def control_light(
+    cmd: LightControl,
+    db: Session = Depends(get_db),
+    ls: LightService = Depends(get_light_service)
+):
+    """控制灯光模式和亮度。"""
+    try:
+        result = ls.apply(
+            mode=cmd.mode.value if cmd.mode else None,
+            brightness=cmd.brightness,
+            color=cmd.color,
+            effect=cmd.effect.value if cmd.effect else None,
+            source=cmd.source.value,
+            reason=cmd.reason,
+            db=db,
+            session_id=cmd.sessionId
+        )
+        
+        return APIResponse(
+            code=0,
+            data=result,
+            message="ok"
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=error_response(
+                ErrorCode.DATABASE_ERROR,
+                "数据库操作失败"
+            ).model_dump()
+        )
 
 
-# In-memory light state (in production this would sync with ESP32)
-_current_state = LightStatus()
-
-
-@router.post("/control")
-def control_light(cmd: LightControl, db: Session = Depends(get_db)):
-    global _current_state
-    _current_state = LightStatus(
-        mode=cmd.mode,
-        color=cmd.color,
-        brightness=cmd.brightness,
-        effect=cmd.effect,
+@router.get("/status", response_model=APIResponse[LightStatus])
+def get_light_status(ls: LightService = Depends(get_light_service)):
+    """获取当前灯光状态。"""
+    status = ls.get_status()
+    return APIResponse(
+        code=0,
+        data=status,
+        message="ok"
     )
 
-    log = LightControlLog(
-        mode=cmd.mode,
-        brightness=cmd.brightness,
-        color=cmd.color,
-        source=cmd.source,
-        reason=cmd.reason,
-        create_time=datetime.utcnow(),
-    )
-    db.add(log)
-    db.commit()
 
-    return {
-        "status": "ok",
-        "current": _current_state.model_dump(),
-        "log_id": log.id,
-    }
-
-
-@router.get("/status")
-def get_light_status():
-    return _current_state.model_dump()
+@router.get("/logs", response_model=APIResponse[list])
+def get_light_logs(
+    session_id: int | None = None,
+    limit: int = 50,
+    db: Session = Depends(get_db)
+):
+    """获取灯光控制日志。"""
+    try:
+        query = db.query(LightControlLog)
+        if session_id:
+            query = query.filter(LightControlLog.session_id == session_id)
+        logs = query.order_by(LightControlLog.created_at.desc()).limit(limit).all()
+        
+        result = []
+        for log in logs:
+            result.append({
+                "id": log.id,
+                "sessionId": log.session_id,
+                "mode": log.mode,
+                "brightness": log.brightness,
+                "color": log.color,
+                "effect": log.effect,
+                "source": log.source,
+                "triggerReason": log.trigger_reason,
+                "createdAt": log.created_at.strftime("%Y-%m-%d %H:%M:%S")
+            })
+        
+        return APIResponse(
+            code=0,
+            data=result,
+            message="ok"
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=error_response(
+                ErrorCode.DATABASE_ERROR,
+                "数据库操作失败"
+            ).model_dump()
+        )

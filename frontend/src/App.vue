@@ -19,6 +19,7 @@ import StatusPanel from './components/StatusPanel.vue'
 import AiChat from './components/AiChat.vue'
 import StudyReport from './components/StudyReport.vue'
 import LightControl from './components/LightControl.vue'
+import { getSystemHealth } from './api/index.js'
 
 const currentTab = ref('status')
 const deviceOnline = ref(true)
@@ -33,8 +34,8 @@ function handleResize() {
 
 async function checkHealth() {
   try {
-    const res = await fetch('/api/report/health')
-    if (res.ok) {
+    const health = await getSystemHealth()
+    if (health.status === 'ok' && health.database === 'connected') {
       failCount = 0
       deviceOnline.value = true
     } else {

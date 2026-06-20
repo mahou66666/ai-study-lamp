@@ -4,7 +4,7 @@ AI Agent — LLM-based learning companion (canonical implementation).
 Handles:
   1. Understanding user subjective state via natural language
   2. Generating personalized study advice with context awareness
-  3. Recommending and controlling light modes via backend API
+  3. Recommending light modes (backend executes the actual control)
   4. Producing learning report summaries
   5. Multi-turn conversation memory
 
@@ -12,12 +12,53 @@ This is the SINGLE source of truth for AI Agent logic.
 Both standalone CLI mode and backend API use this module.
 """
 
+import asyncio
 import json
 import os
-import time
 import httpx
 
-from config import LLM_API_KEY, LLM_API_BASE, LLM_MODEL, BACKEND_URL
+from config import LLM_API_KEY, LLM_API_BASE, LLM_MODEL
+
+# --------------- Valid Output Constants ---------------
+
+VALID_STATES = {"focus", "night", "relax", "remind", "rest", "idle"}
+
+VALID_LIGHT_MODES = {
+    "focus_white", "night_warm", "eye_care",
+    "relax_breath", "alert_blink", "eco_dim",
+}
+
+
+def validate_ai_result(result: object) -> dict:
+    """Strictly validate AI output structure. Raises ValueError on any mismatch."""
+    if not isinstance(result, dict):
+        raise ValueError("AI result must be an object")
+
+    required = {"state", "lightMode", "brightness", "suggestion"}
+    if set(result.keys()) != required:
+        raise ValueError(
+            f"AI result fields must be exactly {sorted(required)}, "
+            f"got {sorted(result.keys())}"
+        )
+
+    if result["state"] not in VALID_STATES:
+        raise ValueError(f"Invalid AI state: {result['state']}")
+
+    if result["lightMode"] not in VALID_LIGHT_MODES:
+        raise ValueError(f"Invalid light mode: {result['lightMode']}")
+
+    brightness = result["brightness"]
+    if isinstance(brightness, bool) or not isinstance(brightness, int):
+        raise ValueError("Brightness must be an integer")
+    if not 0 <= brightness <= 255:
+        raise ValueError(f"Brightness out of range: {brightness}")
+
+    suggestion = result["suggestion"]
+    if not isinstance(suggestion, str) or not suggestion.strip():
+        raise ValueError("Suggestion must be a non-empty string")
+
+    return dict(result)
+
 
 # --------------- Prompt Management ---------------
 
@@ -33,22 +74,24 @@ def _default_prompt() -> str:
     return """你是一个名叫"心光"的学习陪伴助手，专门帮助大学生在宿舍中更好地学习。
 
 你的职责：
-1. 理解用户的主观状态（如疲惫、烦躁、难以专注）
+1. 理解用户的主观状态（如疲惫、烦躁、焦虑、难以专注）
 2. 生成简短、可执行的学习建议（不超过3句话）
-3. 推荐合适的灯光模式
-4. 解释当前学习状态
+3. 通过 set_light_mode 函数输出推荐的灯光模式和亮度
+4. 让后端根据你的决策执行灯光控制
 
-灯光模式：
+可用的灯光模式：
 - focus_white: 专注白光，适合集中学习
 - night_warm: 低亮暖白光，适合夜间不打扰室友
-- warm_breathing: 暖色呼吸灯，适合短暂休息
-- blink_reminder: 轻微闪烁提醒
-- eco_dim: 降低亮度或关闭
+- eye_care: 护眼补光，适合环境偏暗时提高亮度
+- relax_breath: 暖色呼吸灯，亮度缓慢变化，适合短暂休息放松
+- alert_blink: 灯光轻微闪烁提醒
+- eco_dim: 极度降低亮度或关闭
 
 规则：
-- 每次回复都通过 set_light_mode 函数设置灯光
+- 每次回复都通过 set_light_mode 函数输出推荐决策
 - 建议要简短，2-3句话即可
 - 保持积极鼓励但不过于亢奋的语气
+- 当用户表达焦虑、紧张、压力时推荐 relax_breath 模式
 - 用中文回复"""
 
 
@@ -65,60 +108,91 @@ REPORT_SUMMARY_PROMPT = """你是一个学习分析助手。根据以下学习�
 # --------------- Shared Fallback Logic ---------------
 
 FALLBACK_RULES = [
+    # 疲惫
     (["累", "疲惫", "休息", "困"], {
-        "state": "relax", "lightMode": "warm_breathing", "brightness": 120,
-        "suggestion": "听起来你现在有些疲惫，建议休息3分钟。灯光已切换为暖色放松模式，做一次深呼吸再继续吧。",
+        "state": "relax", "lightMode": "relax_breath", "brightness": 120,
+        "suggestion": "听起来你现在有些疲惫，建议休息3分钟。灯光已调为暖色放松模式，做一次深呼吸再继续吧。",
     }),
+    # 烦躁
     (["烦", "躁", "学不进去", "不想学"], {
-        "state": "relax", "lightMode": "warm_breathing", "brightness": 100,
+        "state": "relax", "lightMode": "relax_breath", "brightness": 100,
         "suggestion": "这种时候硬撑反而效率低。先站起来活动一下，喝杯水，回来从一个小任务开始。",
     }),
+    # 焦虑 / 紧张 / 压力
+    (["焦虑", "紧张", "压力", "担心"], {
+        "state": "relax", "lightMode": "relax_breath", "brightness": 100,
+        "suggestion": "先暂停一分钟，缓慢做三次深呼吸。把任务拆成一个最小步骤，只完成眼前这一小步。",
+    }),
+    # 专注
     (["专注", "集中", "开始"], {
         "state": "focus", "lightMode": "focus_white", "brightness": 200,
         "suggestion": "已进入专注模式。设定一个小目标，完成后给自己一个小奖励吧。",
     }),
+    # 夜间低打扰
     (["夜间", "低亮", "暗一点", "室友", "晚上"], {
         "state": "night", "lightMode": "night_warm", "brightness": 80,
         "suggestion": "夜间模式已开启，低亮度暖光不会打扰室友。静心学习，早点休息。",
     }),
-    (["亮", "补光"], {
-        "state": "focus", "lightMode": "focus_white", "brightness": 220,
+    # 补光（"太暗"放在补光而非夜间）
+    (["太暗", "补光", "亮一点"], {
+        "state": "focus", "lightMode": "eye_care", "brightness": 220,
         "suggestion": "已提高亮度。保持合适距离，注意用眼卫生。",
+    }),
+    # 感谢
+    (["谢谢", "感谢", "辛苦了"], {
+        "state": "focus", "lightMode": "focus_white", "brightness": 180,
+        "suggestion": "不用客气，我会继续陪着你。保持现在的节奏，专注完成眼前这一小步。",
+    }),
+    # 问候
+    (["你好", "嗨", "hello", "在吗"], {
+        "state": "focus", "lightMode": "focus_white", "brightness": 180,
+        "suggestion": "你好，我在这里陪你学习。先选一个最小任务，从现在开始专注十分钟。",
     }),
 ]
 
 
 def fallback_response(user_message: str, context: dict | None = None) -> dict:
-    """Rule-based response when LLM is unavailable. Shared by all callers."""
+    """Rule-based response when LLM is unavailable. Shared by all callers.
+
+    Priority: user keywords > safety alerts (head-down, long-study) > sensor context.
+    User's explicit message always wins over automatic sensor readings.
+    """
     msg = user_message.strip()
 
-    # Check context first
-    if context:
-        if context.get("headDownAlert"):
-            return {
-                "state": "remind", "lightMode": "blink_reminder", "brightness": 180,
-                "suggestion": "注意到你已经低头好一会儿了，抬抬头放松一下颈椎吧。",
-            }
-        if context.get("studyDuration", 0) >= 45:
-            return {
-                "state": "rest", "lightMode": "warm_breathing", "brightness": 120,
-                "suggestion": f"你已经连续学习 {context['studyDuration']} 分钟了，建议休息5分钟。",
-            }
-        if context.get("ambientLight", 500) < 300:
-            return {
-                "state": "focus", "lightMode": "focus_white", "brightness": 220,
-                "suggestion": "桌面光线偏暗，已自动补光。注意保护眼睛哦。",
-            }
-
+    # 1. User keywords first — explicit intent overrides sensor context
     for keywords, response in FALLBACK_RULES:
         if any(w in msg for w in keywords):
-            return dict(response)
+            return validate_ai_result(dict(response))
 
-    # Default
-    return {
+    # 2. Safety alerts take priority when no user intent matches
+    if context:
+        if context.get("headDownAlert"):
+            result = {
+                "state": "remind", "lightMode": "alert_blink", "brightness": 180,
+                "suggestion": "注意到你已经低头好一会儿了，抬抬头放松一下颈椎吧。",
+            }
+            return validate_ai_result(result)
+        study_dur = context.get("studyDuration")
+        if study_dur is not None and study_dur >= 45:
+            result = {
+                "state": "rest", "lightMode": "relax_breath", "brightness": 120,
+                "suggestion": f"你已经连续学习 {study_dur} 分钟了，建议休息5分钟。",
+            }
+            return validate_ai_result(result)
+        ambient = context.get("ambientLight")
+        if ambient is not None and ambient < 300:
+            result = {
+                "state": "focus", "lightMode": "eye_care", "brightness": 220,
+                "suggestion": "桌面光线偏暗，已自动补光。注意保护眼睛哦。",
+            }
+            return validate_ai_result(result)
+
+    # 3. Default
+    result = {
         "state": "focus", "lightMode": "focus_white", "brightness": 180,
-        "suggestion": "我在这里陪着你。告诉我你的状态，比如'我有点累'、'帮我专注'、'我想休息一下'。",
+        "suggestion": "我在这里陪着你。告诉我你的状态，比如'我有点累'、'帮我专注'、'我有些焦虑'。",
     }
+    return validate_ai_result(result)
 
 
 # --------------- Tool Definitions ---------------
@@ -127,18 +201,18 @@ LIGHT_CONTROL_TOOL = {
     "type": "function",
     "function": {
         "name": "set_light_mode",
-        "description": "控制学习台灯的灯光模式和亮度",
+        "description": "输出推荐的学习灯光决策，由后端执行控制",
         "parameters": {
             "type": "object",
             "properties": {
                 "state": {
                     "type": "string",
-                    "enum": ["focus", "night", "relax", "remind", "rest", "idle"],
+                    "enum": sorted(VALID_STATES),
                     "description": "用户当前的学习状态",
                 },
                 "lightMode": {
                     "type": "string",
-                    "enum": ["focus_white", "night_warm", "warm_breathing", "blink_reminder", "eco_dim"],
+                    "enum": sorted(VALID_LIGHT_MODES),
                     "description": "推荐的灯光模式",
                 },
                 "brightness": {
@@ -167,8 +241,11 @@ class AIAgent:
     Features:
       - Multi-turn conversation memory (per session)
       - Context-aware responses (study duration, light level, etc.)
-      - Automatic light control via backend API
       - Report summary generation
+      - Strict output validation (all responses validated)
+
+    This agent returns DECISIONS only. The backend /api/ai/chat endpoint
+    is responsible for executing light control and logging.
     """
 
     def __init__(self, api_key: str = "", api_base: str = "", model: str = ""):
@@ -205,23 +282,17 @@ class AIAgent:
         context: dict | None = None,
         session_id: str | None = None,
     ) -> dict:
-        """Process user message and return AI response.
+        """Process user message and return a validated AI response.
 
-        Args:
-            user_message: User's natural language input
-            context: Current state {studyDuration, ambientLight, userPresent, headDownAlert, focusScore}
-            session_id: Optional session ID for multi-turn memory
-
-        Returns:
-            dict with state, lightMode, brightness, suggestion
+        Returns dict with state, lightMode, brightness, suggestion.
+        All paths go through validate_ai_result before returning.
         """
-        # Use LLM if API key is configured
         if self.api_key:
             try:
-                return await self._call_llm(user_message, context, session_id)
-            except Exception as e:
-                print(f"LLM call failed: {e}, falling back to rules")
-                return fallback_response(user_message, context)
+                result = await self._call_llm(user_message, context, session_id)
+                return validate_ai_result(result)
+            except Exception:
+                pass  # fall through to fallback
 
         return fallback_response(user_message, context)
 
@@ -233,19 +304,18 @@ class AIAgent:
         context: dict | None,
         session_id: str | None,
     ) -> dict:
+        """Call LLM with tool forcing. All exceptions propagate to chat()."""
         messages = [{"role": "system", "content": self.system_prompt}]
 
-        # Add conversation history for this session
         if session_id:
-            history = self._get_history(session_id)
-            messages.extend(history[-self.MAX_HISTORY:])
+            messages.extend(self._get_history(session_id)[-self.MAX_HISTORY:])
 
-        # Build context-aware user message
-        user_content = self._build_context_message(user_message, context)
-        messages.append({"role": "user", "content": user_content})
+        messages.append({
+            "role": "user",
+            "content": self._build_context_message(user_message, context),
+        })
 
         async with httpx.AsyncClient(timeout=30) as client:
-            # One retry on failure
             for attempt in range(2):
                 try:
                     response = await client.post(
@@ -266,47 +336,68 @@ class AIAgent:
                             "max_tokens": 300,
                         },
                     )
+                    response.raise_for_status()
+
                     data = response.json()
+                    choices = data["choices"]
+                    message = choices[0]["message"]
 
-                    if "error" in data:
-                        raise RuntimeError(data["error"].get("message", "API error"))
+                    tool_calls = message.get("tool_calls")
+                    if not tool_calls:
+                        raise ValueError("LLM response missing tool_calls")
 
-                    tool_call = data["choices"][0]["message"]["tool_calls"][0]
-                    result = json.loads(tool_call["function"]["arguments"])
+                    tool_call = tool_calls[0]
+                    if tool_call.get("function", {}).get("name") != "set_light_mode":
+                        raise ValueError(f"Unexpected tool call: {tool_call.get('function', {}).get('name')}")
 
-                    # Store in conversation history
+                    arguments = tool_call["function"]["arguments"]
+                    parsed = json.loads(arguments)
+
+                    # Validate before storing history
+                    result = validate_ai_result(parsed)
+
                     if session_id:
                         self._add_to_history(session_id, "user", user_message)
-                        self._add_to_history(
-                            session_id, "assistant", result.get("suggestion", "")
-                        )
-
-                    # Execute light control
-                    await self._control_light(result)
+                        self._add_to_history(session_id, "assistant", result["suggestion"])
 
                     return result
-                except (httpx.ReadTimeout, httpx.ConnectError):
+
+                except (
+                    httpx.HTTPError,
+                    json.JSONDecodeError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                    ValueError,
+                ):
                     if attempt == 1:
                         raise
-                    await httpx.AsyncClient().get(f"{self.api_base}/models")  # quick health check via different call
-                except Exception:
-                    if attempt == 1:
-                        raise
-                    time.sleep(1)  # brief delay before retry
+                    await asyncio.sleep(1)
+
+        raise RuntimeError("LLM retry loop exited unexpectedly")
 
     def _build_context_message(self, user_message: str, context: dict | None) -> str:
+        """Inject context into user message. Uses explicit None checks for zero values."""
         if not context:
             return user_message
 
         parts = []
-        if "studyDuration" in context and context["studyDuration"]:
-            parts.append(f"已连续学习 {context['studyDuration']} 分钟")
-        if "ambientLight" in context and context["ambientLight"]:
-            parts.append(f"桌面光照 {context['ambientLight']} lux")
-        if "focusScore" in context and context["focusScore"] is not None:
-            parts.append(f"专注度评分 {context['focusScore']}/100")
-        if context.get("headDownAlert"):
+
+        study_duration = context.get("studyDuration")
+        if study_duration is not None:
+            parts.append(f"已连续学习 {study_duration} 分钟")
+
+        ambient_light = context.get("ambientLight")
+        if ambient_light is not None:
+            parts.append(f"桌面光照 {ambient_light} lux")
+
+        focus_score = context.get("focusScore")
+        if focus_score is not None:
+            parts.append(f"专注度评分 {focus_score}/100")
+
+        if context.get("headDownAlert") is True:
             parts.append("用户低头时间较长，需要提醒")
+
         if context.get("userPresent") is False:
             parts.append("用户当前不在书桌前")
 
@@ -314,32 +405,10 @@ class AIAgent:
             return f"[系统状态: {'; '.join(parts)}]\n\n用户说: {user_message}"
         return user_message
 
-    async def _control_light(self, ai_result: dict):
-        """Call backend API to execute AI-recommended light mode."""
-        try:
-            async with httpx.AsyncClient(timeout=5) as client:
-                await client.post(
-                    f"{BACKEND_URL}/api/light/control",
-                    json={
-                        "mode": ai_result.get("state", "focus"),
-                        "color": "warm" if "night" in ai_result.get("lightMode", "") else "white",
-                        "brightness": ai_result.get("brightness", 180),
-                        "effect": "breathing" if "breathing" in ai_result.get("lightMode", "") else "stable",
-                        "source": "ai",
-                        "reason": ai_result.get("suggestion", ""),
-                    },
-                )
-        except Exception:
-            pass
-
     # ---- Report Summary Generation ----
 
     async def generate_report_summary(self, session_data: dict) -> str:
-        """Generate a brief, encouraging summary of a completed study session.
-
-        Args:
-            session_data: {duration, headDownAlerts, lowLightEvents, awayEvents}
-        """
+        """Generate a brief, encouraging summary of a completed study session."""
         if self.api_key:
             try:
                 return await self._llm_summary(session_data)
@@ -368,8 +437,15 @@ class AIAgent:
                     "max_tokens": 150,
                 },
             )
-            data = response.json()
-            return data["choices"][0]["message"]["content"].strip()
+            response.raise_for_status()
+
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("Empty report summary from LLM")
+
+            return content.strip()
 
     def _fallback_summary(self, data: dict) -> str:
         duration = data.get("duration", 0)
@@ -391,7 +467,6 @@ class AIAgent:
 # --------------- CLI Entry Point ---------------
 
 if __name__ == "__main__":
-    import asyncio
 
     async def main():
         agent = AIAgent()

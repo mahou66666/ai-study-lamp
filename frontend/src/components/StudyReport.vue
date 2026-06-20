@@ -84,11 +84,11 @@
       <div class="suggestion-list">
         <div v-for="(s, idx) in report.suggestions" :key="idx" class="suggestion-item">
           <span class="suggestion-tag" :class="s.source === 'ai' ? 'tag-ai' : 'tag-system'">
-            {{ s.source === 'ai' ? 'AI 建议' : '系统提示' }}
+            {{ s.source === 'system' ? '系统提示' : 'AI 建议' }}
           </span>
           <div class="suggestion-content">
-            <p class="suggestion-title">{{ s.title || s.text || s }}</p>
-            <p v-if="s.detail" class="suggestion-detail">{{ s.detail }}</p>
+            <p class="suggestion-title">{{ s.advice || s.title || s.text || s }}</p>
+            <p v-if="s.time || s.detail" class="suggestion-detail">{{ s.time || s.detail }}</p>
           </div>
         </div>
       </div>
@@ -105,6 +105,11 @@
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { getTodayReport, getHabitProfile } from '../api/index.js'
+import {
+  normalizeDailyDuration,
+  normalizeHourDistribution,
+  normalizeTodayReport,
+} from '../contracts.js'
 
 const report = ref({
   totalDurationMin: 0,
@@ -129,7 +134,7 @@ const minutes = computed(() => (report.value.totalDurationMin || 0) % 60)
 const hasWeeklyData = computed(() => {
   if (!habits.value) return false
   const daily = habits.value.dailyDuration || habits.value.daily || []
-  return daily.some((d) => (d.duration || d.value || 0) > 0)
+  return daily.some((d) => (d.durationMin || 0) > 0)
 })
 
 const hasHourData = computed(() => {
@@ -140,33 +145,15 @@ const hasHourData = computed(() => {
 })
 
 function getDailyData() {
-  const daily = habits.value?.dailyDuration || habits.value?.daily || []
-  const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-  const values = new Array(7).fill(0)
-  daily.forEach((d) => {
-    // Try to map by date or day index
-    const dayStr = d.day || d.date || ''
-    const val = d.duration ?? d.value ?? 0
-    // If it's a number 0-6, use as index
-    if (typeof d.day === 'number' && d.day >= 0 && d.day <= 6) {
-      values[d.day] = val
-    } else {
-      // Try first 7 entries as weekdays
-      const idx = daily.indexOf(d)
-      if (idx < 7) values[idx] = val
-    }
-  })
-  return { days: weekdays, values }
+  const { labels, values } = normalizeDailyDuration(habits.value)
+  return {
+    days: labels,
+    values,
+  }
 }
 
 function getHourData() {
-  const dist = habits.value?.hourDistribution || habits.value?.hourly || {}
-  const labels = []
-  const values = []
-  for (let h = 7; h <= 23; h++) {
-    labels.push(`${h}:00`)
-    values.push(dist[h] || 0)
-  }
+  const { labels, values } = normalizeHourDistribution(habits.value)
   return { hours: labels, values }
 }
 
@@ -202,9 +189,9 @@ function renderWeeklyChart() {
       {
         type: 'bar',
         data: values,
-        itemStyle: { color: 'var(--color-accent)', borderRadius: [0, 0, 0, 0] },
+        itemStyle: { color: '#3b82f6', borderRadius: [4, 4, 0, 0] },
         barWidth: '60%',
-        emphasis: { itemStyle: { color: 'var(--color-accent-hover)' } },
+        emphasis: { itemStyle: { color: '#60a5fa' } },
       },
     ],
   })
@@ -256,13 +243,7 @@ function handleResize() {
 onMounted(async () => {
   try {
     const today = await getTodayReport()
-    report.value = {
-      totalDurationMin: today.totalDurationMin ?? today.totalDuration ?? today.duration ?? 0,
-      sessionCount: today.sessionCount ?? today.session_count ?? 0,
-      headDownCount: today.headDownCount ?? today.headDownAlerts ?? today.head_down_count ?? today.head_down_alerts ?? 0,
-      lowLightCount: today.lowLightCount ?? today.lowLightEvents ?? today.low_light_count ?? today.low_light_events ?? 0,
-      suggestions: today.suggestions ?? today.adviceSummary ?? [],
-    }
+    report.value = normalizeTodayReport(today)
   } catch {
     offlineNote.value = '数据暂时无法加载，请检查设备连接'
   }
