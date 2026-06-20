@@ -15,10 +15,10 @@ def utcnow() -> datetime.datetime:
 
 def to_beijing_str(dt: datetime.datetime) -> str:
     """将UTC时间转换为北京时间字符串。
-    
+
     Args:
         dt: UTC时间对象
-        
+
     Returns:
         北京时间字符串，格式："YYYY-MM-DD HH:MM:SS"
     """
@@ -32,7 +32,7 @@ def to_beijing_str(dt: datetime.datetime) -> str:
 
 def beijing_today_start() -> datetime.datetime:
     """获取北京时间今天0点对应的UTC时间。
-    
+
     Returns:
         UTC时间对象，表示北京时间今天00:00:00
     """
@@ -43,10 +43,10 @@ def beijing_today_start() -> datetime.datetime:
 
 def beijing_date_range(days: int = 7) -> tuple[datetime.datetime, datetime.datetime]:
     """获取过去N天的时间范围（北京时间）。
-    
+
     Args:
         days: 天数，默认为7天
-        
+
     Returns:
         (start_time, end_time): 时间范围的开始和结束（均为UTC时间）
     """

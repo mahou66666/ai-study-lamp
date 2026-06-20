@@ -25,7 +25,7 @@ def control_light(db: Session, mode: str, brightness: int, reason: str, session_
     """控制灯光模式。"""
     # 根据模式推断效果类型
     effect = "breathing" if "breath" in mode else "blink" if "blink" in mode else "stable"
-    
+
     light_service.apply(
         mode=mode,
         brightness=brightness,
@@ -52,7 +52,7 @@ def start_study(db: Session = Depends(get_db)):
                     "学习会话已在进行中"
                 ).model_dump()
             )
-        
+
         # 2. 创建新 StudySession
         session = StudySession(
             start_time=utcnow(),
@@ -63,10 +63,10 @@ def start_study(db: Session = Depends(get_db)):
         db.add(session)
         db.commit()
         db.refresh(session)
-        
+
         # 3. 初始化灯光为"专注白光"模式
         control_light(db, LightMode.FOCUS_WHITE.value, 180, "学习开始，切换到专注模式", session.id)
-        
+
         # 4. 返回会话信息
         return APIResponse(
             code=0,
@@ -103,10 +103,10 @@ def end_study(db: Session = Depends(get_db)):
                     "当前没有进行中的学习会话"
                 ).model_dump()
             )
-        
+
         # 2. 记录 end_time
         session.end_time = utcnow()
-        
+
         # 3. 计算 duration_min，向上取整
         start_time = session.start_time
         end_time = session.end_time
@@ -116,15 +116,15 @@ def end_study(db: Session = Depends(get_db)):
             end_time = end_time.replace(tzinfo=timezone.utc)
         duration_seconds = (end_time - start_time).total_seconds()
         session.duration_min = ceil(duration_seconds / 60)
-        
+
         # 4. state 设为 idle
         session.state = StudyState.IDLE.value
         session.updated_at = utcnow()
         db.commit()
-        
+
         # 5. 灯光切换到"节能模式"
         control_light(db, LightMode.ECO_DIM.value, 0, "学习结束，进入节能模式", session.id)
-        
+
         # 6. 返回会话信息
         return APIResponse(
             code=0,
@@ -154,7 +154,7 @@ def get_study_status(db: Session = Depends(get_db)):
     try:
         # 1. 查询当前进行中的会话
         session = get_active_session(db)
-        
+
         if not session:
             return APIResponse(
                 code=0,
@@ -168,30 +168,30 @@ def get_study_status(db: Session = Depends(get_db)):
                 ),
                 message="ok"
             )
-        
+
         # 2. 查询最近一条 sensor_record
         latest_sensor = db.query(SensorRecord).order_by(
             SensorRecord.created_at.desc()
         ).first()
-        
+
         # 3. 计算已学时长（秒）
         start_time = session.start_time
         if start_time.tzinfo is None:
             start_time = start_time.replace(tzinfo=timezone.utc)
         duration_sec = int((utcnow() - start_time).total_seconds())
-        
+
         # 4. 拼装状态数据
         ambient_light = latest_sensor.ambient_light_lux if (latest_sensor and latest_sensor.ambient_light_lux is not None) else 0
         person_present = latest_sensor.person_present if (latest_sensor and latest_sensor.person_present is not None) else False
         head_down = latest_sensor.head_down if (latest_sensor and latest_sensor.head_down is not None) else False
-        
+
         # 5. 生成建议文字
         suggestion = ""
         if ambient_light > 0 and ambient_light < 300:
             suggestion = "光线略暗，已自动补光"
         elif head_down:
             suggestion = "请注意保持正确坐姿"
-        
+
         return APIResponse(
             code=0,
             data=StudyStatus(
@@ -233,12 +233,12 @@ def update_study_state(
                     "当前没有进行中的学习会话"
                 ).model_dump()
             )
-        
+
         # 2. 更新 state 字段
         session.state = state.value
         session.updated_at = utcnow()
         db.commit()
-        
+
         # 3. 如果 state 变更触发了灯光变化，一并执行
         if state == StudyState.RELAX:
             control_light(db, LightMode.RELAX_BREATH.value, 120, "切换到放松模式", session.id)
@@ -252,7 +252,7 @@ def update_study_state(
             control_light(db, LightMode.RELAX_BREATH.value, 100, "休息提醒", session.id)
         elif state == StudyState.POSTURE_WARN:
             control_light(db, LightMode.ALERT_BLINK.value, 255, "姿势提醒", session.id)
-        
+
         return APIResponse(
             code=0,
             data={"state": state.value},
@@ -274,14 +274,14 @@ def update_study_state(
 def get_session_detail(session_id: int, db: Session = Depends(get_db)):
     """获取学习会话详情。"""
     session = db.query(StudySession).filter_by(id=session_id).first()
-    
+
     if not session:
         return APIResponse(
             code=ErrorCode.SESSION_NOT_FOUND,
             data={},
             message="学习会话不存在"
         )
-    
+
     return APIResponse(
         code=0,
         data=StudySessionDetail(
@@ -308,7 +308,7 @@ def list_sessions(
     sessions = db.query(StudySession).order_by(
         StudySession.start_time.desc()
     ).offset(offset).limit(limit).all()
-    
+
     result = []
     for session in sessions:
         result.append(StudySessionList(
@@ -319,7 +319,7 @@ def list_sessions(
             state=session.state,
             createdAt=to_beijing_str(session.created_at)
         ))
-    
+
     return APIResponse(
         code=0,
         data=result,

@@ -48,22 +48,22 @@ class PaginationResponse(BaseModel, Generic[T]):
 class ErrorCode:
     """业务错误码定义 - 前3位为HTTP状态码，后2位为具体错误编号。"""
     SUCCESS = 0
-    
+
     # 4xx 客户端错误
     BAD_REQUEST = 40001
     MISSING_FIELD = 40002
-    
+
     NOT_FOUND = 40401
     SESSION_NOT_FOUND = 40401
-    
+
     CONFLICT = 40901
     SESSION_IN_PROGRESS = 40901
     NO_ACTIVE_SESSION = 40902
-    
+
     # 5xx 服务器错误
     INTERNAL_ERROR = 50001
     DATABASE_ERROR = 50002
-    
+
     # 503 服务不可用
     AI_SERVICE_UNAVAILABLE = 50301
     HARDWARE_OFFLINE = 50302

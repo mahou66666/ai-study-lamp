@@ -24,10 +24,10 @@ def receive_light_data(data: LightData, db: Session = Depends(get_db)):
                     "ambientLight 超出范围（0-65535）"
                 ).model_dump()
             )
-        
+
         # 2. 获取当前会话ID
         session_id = sensor_service.get_current_session_id(db)
-        
+
         # 3. 写入 sensor_record
         timestamp = to_utc(datetime.strptime(data.timestamp, "%Y-%m-%d %H:%M:%S")) if data.timestamp else None
         record = sensor_service.save_light_data(
@@ -37,10 +37,10 @@ def receive_light_data(data: LightData, db: Session = Depends(get_db)):
             timestamp=timestamp,
             session_id=session_id
         )
-        
+
         # 4. 调用规则引擎
         actions = sensor_service.process_sensor_data(db, session_id)
-        
+
         return APIResponse(
             code=0,
             data={
@@ -111,9 +111,9 @@ def sync_offline_data(data: OfflineSyncData, db: Session = Depends(get_db)):
             device_id=data.deviceId,
             db=db
         )
-        
+
         # 2. 不调用规则引擎——离线数据是历史快照，回放规则无意义
-        
+
         return APIResponse(
             code=0,
             data={"synced": synced},
@@ -137,13 +137,13 @@ def get_sensor_records(
 ):
     """获取传感器记录列表。"""
     from app.models.study import SensorRecord
-    
+
     try:
         query = db.query(SensorRecord)
         if session_id:
             query = query.filter(SensorRecord.session_id == session_id)
         records = query.order_by(SensorRecord.created_at.desc()).limit(limit).all()
-        
+
         result = []
         for record in records:
             result.append({
@@ -157,7 +157,7 @@ def get_sensor_records(
                 "offline": record.offline,
                 "createdAt": record.created_at.strftime("%Y-%m-%d %H:%M:%S")
             })
-        
+
         return APIResponse(
             code=0,
             data=result,

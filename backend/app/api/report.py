@@ -164,7 +164,7 @@ def system_health(db: Session = Depends(get_db)):
     """系统健康检查。"""
     active_session = None
     db_ok = True
-    
+
     try:
         active_session = (
             db.query(StudySession)
@@ -191,7 +191,7 @@ def get_session_report(session_id: int, db: Session = Depends(get_db)):
     """获取单个学习会话的详细报告。"""
     try:
         session = db.query(StudySession).filter_by(id=session_id).first()
-        
+
         if not session:
             raise HTTPException(
                 status_code=404,

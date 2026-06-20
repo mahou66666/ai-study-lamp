@@ -18,7 +18,7 @@ def create_indexes():
         ("light_control_log", "idx_light_session", "session_id"),
         ("ai_advice_log", "idx_ai_session", "session_id"),
     ]
-    
+
     with engine.connect() as conn:
         for table_name, index_name, column_name in indexes:
             # 先检查索引是否存在
@@ -29,7 +29,7 @@ def create_indexes():
             if result.fetchone() is not None:
                 print(f"✅ 索引 {index_name} 已存在，跳过")
                 continue
-            
+
             # 创建索引
             try:
                 conn.execute(text(f"CREATE INDEX {index_name} ON {table_name}({column_name})"))
@@ -49,7 +49,7 @@ def check_indexes():
         ("light_control_log", "idx_light_session"),
         ("ai_advice_log", "idx_ai_session"),
     ]
-    
+
     with engine.connect() as conn:
         for table_name, index_name in index_checks:
             try:
@@ -76,7 +76,7 @@ def drop_indexes():
         ("light_control_log", "idx_light_session"),
         ("ai_advice_log", "idx_ai_session"),
     ]
-    
+
     with engine.connect() as conn:
         for table_name, index_name in indexes:
             try:
@@ -91,9 +91,9 @@ def drop_indexes():
 if __name__ == "__main__":
     print("=== 检查索引状态 ===")
     check_indexes()
-    
+
     print("\n=== 创建索引 ===")
     create_indexes()
-    
+
     print("\n=== 再次检查索引状态 ===")
     check_indexes()

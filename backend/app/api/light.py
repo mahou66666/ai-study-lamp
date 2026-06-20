@@ -34,7 +34,7 @@ def control_light(
             db=db,
             session_id=cmd.sessionId
         )
-        
+
         return APIResponse(
             code=0,
             data=result,
@@ -73,7 +73,7 @@ def get_light_logs(
         if session_id:
             query = query.filter(LightControlLog.session_id == session_id)
         logs = query.order_by(LightControlLog.created_at.desc()).limit(limit).all()
-        
+
         result = []
         for log in logs:
             result.append({
@@ -87,7 +87,7 @@ def get_light_logs(
                 "triggerReason": log.trigger_reason,
                 "createdAt": log.created_at.strftime("%Y-%m-%d %H:%M:%S")
             })
-        
+
         return APIResponse(
             code=0,
             data=result,

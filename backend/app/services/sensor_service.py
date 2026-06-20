@@ -26,7 +26,7 @@ class SensorService:
     ) -> SensorRecord:
         """保存光照传感器数据。"""
         created_at = timestamp or utcnow()
-        
+
         record = SensorRecord(
             session_id=session_id,
             device_id=device_id,
@@ -36,7 +36,7 @@ class SensorService:
         db.add(record)
         db.commit()
         db.refresh(record)
-        
+
         return record
 
     def save_vision_data(
@@ -51,7 +51,7 @@ class SensorService:
     ) -> SensorRecord:
         """保存视觉传感器数据。"""
         created_at = timestamp or utcnow()
-        
+
         record = SensorRecord(
             session_id=session_id,
             person_present=user_present,
@@ -63,7 +63,7 @@ class SensorService:
         db.add(record)
         db.commit()
         db.refresh(record)
-        
+
         return record
 
     def save_offline_records(
@@ -76,7 +76,7 @@ class SensorService:
         count = 0
         for record in records:
             timestamp = to_utc(datetime.strptime(record["timestamp"], "%Y-%m-%d %H:%M:%S"))
-            
+
             sensor_record = SensorRecord(
                 device_id=device_id,
                 ambient_light_lux=record.get("ambientLight"),
@@ -89,7 +89,7 @@ class SensorService:
             )
             db.add(sensor_record)
             count += 1
-        
+
         db.commit()
         return count
 
@@ -160,7 +160,7 @@ class SensorService:
         """处理传感器数据，执行规则引擎并返回动作列表。"""
         # 构建传感器快照（如果是视觉数据，需要补充光照数据）
         snapshot = self.build_snapshot(db, session_id)
-        
+
         # 如果是视觉数据，确保有光照值
         if is_vision_data and snapshot.ambient_light == 500:
             snapshot.ambient_light = self.get_latest_light_data(db)

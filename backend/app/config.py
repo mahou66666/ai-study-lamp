@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     """应用配置类。"""
-    
+
     database_url: str = "sqlite:///./study_lamp.db"
     llm_api_key: str = ""
     llm_api_base: str = "https://api.openai.com/v1"

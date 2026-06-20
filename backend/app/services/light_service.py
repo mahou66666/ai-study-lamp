@@ -11,7 +11,7 @@ from app.utils.timeutil import utcnow
 
 class LightService:
     """灯光状态管理。"""
-    
+
     def __init__(self):
         self._current = {
             "mode": "focus_white",
@@ -58,7 +58,7 @@ class LightService:
         db.add(log)
         db.commit()
         db.refresh(log)
-        
+
         return {**self._current, "logId": log.id}
 
 
