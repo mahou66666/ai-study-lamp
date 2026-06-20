@@ -1,49 +1,86 @@
 <template>
   <div class="status-panel">
-    <div class="state-badge" :class="stateClass">{{ stateLabel }}</div>
-
-    <div class="timer">{{ formattedTime }}</div>
-    <div class="timer-label">学习时长</div>
-
-    <div class="info-grid">
-      <div class="info-item">
-        <span class="info-icon">☀</span>
-        <span class="info-label">光照</span>
-        <span class="info-value">{{ status.ambientLight }} lux</span>
-      </div>
-      <div class="info-item">
-        <span class="info-icon">👤</span>
-        <span class="info-label">在座</span>
-        <span class="info-value">{{ status.userPresent ? '是' : '否' }}</span>
-      </div>
-      <div class="info-item">
-        <span class="info-icon">📱</span>
-        <span class="info-label">低头提醒</span>
-        <span class="info-value">{{ status.headDownAlert ? '已触发' : '正常' }}</span>
-      </div>
+    <!-- 状态徽章 -->
+    <div
+      class="state-badge"
+      :style="{ '--badge-bg': stateColor + '33', '--badge-color': stateColor }"
+    >
+      <span class="badge-text">{{ stateLabel }}</span>
+      <span
+        v-if="status.state !== 'idle'"
+        class="badge-dot"
+        :style="{ background: stateColor }"
+      ></span>
     </div>
 
+    <!-- 计时器 -->
+    <div class="timer-section">
+      <div v-if="loading" class="skeleton skeleton-timer"></div>
+      <template v-else>
+        <div class="timer-value">{{ formattedTime }}</div>
+        <div class="timer-label">{{ timerSubLabel }}</div>
+      </template>
+    </div>
+
+    <!-- 信息网格 -->
+    <div class="info-grid">
+      <div v-if="loading" v-for="i in 3" :key="i" class="info-item">
+        <div class="skeleton skeleton-label"></div>
+        <div class="skeleton skeleton-value"></div>
+      </div>
+      <template v-else>
+        <div class="info-item">
+          <div class="info-label">环境光照</div>
+          <div class="info-value" :class="{ dim: isLightDim && !dataStale, stale: dataStale }">
+            {{ dataStale ? '--' : status.lightLux }} lux
+          </div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">人体在位</div>
+          <div class="info-value" :class="{ danger: !status.personPresent && !dataStale, stale: dataStale }">
+            {{ dataStale ? '--' : (status.personPresent ? '在位' : '离开') }}
+          </div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">坐姿状态</div>
+          <div class="info-value" :class="{ warn: status.headDown && !dataStale, stale: dataStale }">
+            {{ dataStale ? '--' : (status.headDown ? '低头' : '正常') }}
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- 操作按钮 -->
     <div class="actions">
       <button
-        v-if="!studying"
+        v-if="status.state === 'idle' || status.state === 'away'"
         class="btn btn-primary"
         @click="handleStart"
-        :disabled="loading"
+        :disabled="loadingAction"
       >
-        开始学习
+        <span v-if="loadingAction" class="spinner"></span>
+        <span v-else>开始学习</span>
       </button>
       <template v-else>
-        <button class="btn btn-secondary" @click="handleRelax">
+        <button class="btn btn-secondary" @click="handleRelax" :disabled="loadingAction">
           放松一下
         </button>
-        <button class="btn btn-danger" @click="handleEnd">
-          结束学习
+        <button class="btn btn-danger" @click="handleEnd" :disabled="loadingAction">
+          <span v-if="loadingAction" class="spinner"></span>
+          <span v-else>结束学习</span>
         </button>
       </template>
     </div>
 
-    <div v-if="suggestion" class="suggestion">
-      <p>{{ suggestion }}</p>
+    <!-- 系统提示 -->
+    <div v-if="suggestion" class="suggestion" :class="suggestionType">
+      <span v-if="suggestionType === 'success'" class="suggestion-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"></path></svg>
+      </span>
+      <span v-if="suggestionType === 'error'" class="suggestion-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </span>
+      <span class="suggestion-text">{{ suggestion }}</span>
     </div>
   </div>
 </template>
@@ -52,170 +89,319 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getStudyStatus, startStudy, endStudy } from '../api/index.js'
 
-const STUDY_STATES = {
-  idle: '空闲',
-  focus: '专注学习',
-  night: '夜间低打扰',
-  relax: '放松模式',
-  remind: '提醒模式',
-  away: '离座节能',
-  rest: '休息模式',
-}
-
 const status = ref({
-  studyState: 'idle',
-  studyDuration: 0,
-  ambientLight: 0,
-  userPresent: false,
-  headDownAlert: false,
+  state: 'idle',
+  durationSec: 0,
+  lightLux: 0,
+  personPresent: false,
+  headDown: false,
 })
 
 const suggestion = ref('')
-const loading = ref(false)
+const suggestionType = ref('info')
+const loading = ref(true)
+const loadingAction = ref(false)
+const dataStale = ref(false)
+
 let pollTimer = null
+let localTimer = null
+let lastDataTime = 0
 
-const studying = computed(() =>
-  status.value.studyState !== 'idle' && status.value.studyState !== 'away'
-)
+// 7 种状态配置（与设计规范一致）
+const STATE_CONFIG = {
+  idle: { label: '待机中', color: 'var(--color-state-idle)' },
+  focus: { label: '专注学习中', color: 'var(--color-state-focus)' },
+  night: { label: '夜间模式', color: 'var(--color-state-night)' },
+  relax: { label: '放松休息', color: 'var(--color-state-relax)' },
+  posture_warn: { label: '坐姿提醒', color: 'var(--color-state-posture)' },
+  away: { label: '离座节能', color: 'var(--color-state-away)' },
+  rest_remind: { label: '建议休息', color: 'var(--color-state-rest)' },
+}
 
-const stateLabel = computed(() =>
-  STUDY_STATES[status.value.studyState] || status.value.studyState
-)
-
-const stateClass = computed(() => status.value.studyState)
-
-const formattedTime = computed(() => {
-  const mins = status.value.studyDuration
-  const h = Math.floor(mins / 60)
-  const m = mins % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+const stateLabel = computed(() => {
+  return STATE_CONFIG[status.value.state]?.label || status.value.state
 })
 
+const stateColor = computed(() => {
+  return STATE_CONFIG[status.value.state]?.color || 'var(--color-text-2)'
+})
+
+const isLightDim = computed(() => status.value.lightLux > 0 && status.value.lightLux < 300)
+
+const formattedTime = computed(() => {
+  const total = status.value.durationSec
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+})
+
+const timerSubLabel = computed(() => {
+  const mins = Math.floor(status.value.durationSec / 60)
+  if (mins === 0) return '准备就绪'
+  if (mins < 60) return `已学习 ${mins} 分钟`
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  return `已学习 ${h} 小时 ${m} 分钟`
+})
+
+// 轮询获取最新状态
 async function poll() {
   try {
     const data = await getStudyStatus()
-    status.value = data
+    status.value = {
+      state: data.state || data.studyState || 'idle',
+      durationSec: data.durationSec ?? data.duration ?? data.studyDuration ?? 0,
+      lightLux: data.lightLux ?? data.ambientLight ?? 0,
+      personPresent: data.personPresent !== undefined ? data.personPresent : data.userPresent !== false,
+      headDown: data.headDown || false,
+    }
+    lastDataTime = Date.now()
+    dataStale.value = false
+    loading.value = false
   } catch {
-    // silently ignore poll errors
+    if (Date.now() - lastDataTime > 30000) {
+      dataStale.value = true
+    }
+    // 只在首次加载失败时保持loading
+    if (status.value.state === 'idle' && status.value.durationSec === 0) {
+      // 保留已有数据不覆盖
+    }
   }
+}
+
+// 前端自增计时
+function tickLocalTimer() {
+  if (status.value.state !== 'idle' && status.value.state !== 'away') {
+    status.value.durationSec++
+  }
+}
+
+function showSuggestion(text, type = 'info') {
+  suggestion.value = text
+  suggestionType.value = type
+  setTimeout(() => {
+    if (suggestion.value === text) {
+      suggestion.value = ''
+    }
+  }, 5000)
 }
 
 async function handleStart() {
-  loading.value = true
+  loadingAction.value = true
   try {
     await startStudy()
-    suggestion.value = '已进入专注学习模式，加油！'
-  } catch (e) {
-    suggestion.value = '启动失败，请重试'
+    status.value.durationSec = 0
+    status.value.state = 'focus'
+    showSuggestion('已进入专注学习模式，加油！', 'success')
+  } catch {
+    showSuggestion('启动失败，请检查设备连接', 'error')
   }
-  loading.value = false
+  loadingAction.value = false
 }
 
 async function handleEnd() {
-  loading.value = true
+  loadingAction.value = true
   try {
     await endStudy()
-    suggestion.value = '学习结束，辛苦了！'
-    status.value.studyState = 'idle'
-  } catch (e) {
-    suggestion.value = '结束失败，请重试'
+    const totalMin = Math.floor(status.value.durationSec / 60)
+    status.value.state = 'idle'
+    status.value.durationSec = 0
+    showSuggestion(`学习结束，共 ${totalMin} 分钟，辛苦了！`, 'success')
+  } catch {
+    showSuggestion('结束失败，请重试', 'error')
   }
-  loading.value = false
+  loadingAction.value = false
 }
 
-async function handleRelax() {
-  suggestion.value = '休息一下吧，灯光已调为暖色放松模式。'
+function handleRelax() {
+  status.value.state = 'relax'
+  showSuggestion('休息一下吧，灯光已切换为暖色放松模式', 'info')
 }
 
 onMounted(() => {
   poll()
   pollTimer = setInterval(poll, 3000)
+  localTimer = setInterval(tickLocalTimer, 1000)
 })
 
 onUnmounted(() => {
   clearInterval(pollTimer)
+  clearInterval(localTimer)
 })
 </script>
 
 <style scoped>
 .status-panel {
-  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: var(--space-6);
 }
 
+/* ========== 骨架屏 ========== */
+.skeleton {
+  background: var(--color-surface-3);
+  border-radius: var(--radius-sm);
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.skeleton-timer {
+  width: 200px;
+  height: 40px;
+  margin-bottom: var(--space-2);
+}
+
+.skeleton-label {
+  width: 60%;
+  height: 14px;
+  margin: 0 auto var(--space-2);
+}
+
+.skeleton-value {
+  width: 80%;
+  height: 20px;
+  margin: 0 auto;
+}
+
+/* ========== 状态徽章 ========== */
 .state-badge {
-  display: inline-block;
-  padding: 6px 20px;
-  border-radius: 20px;
-  font-size: 14px;
-  margin-bottom: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5);
+  background: var(--badge-bg);
+  border-radius: var(--radius-full);
+  margin-bottom: var(--space-6);
+  box-shadow: 0 0 20px var(--badge-bg);
 }
 
-.state-badge.focus { background: #1e3a5f; color: #93c5fd; }
-.state-badge.night { background: #1e1e3f; color: #a5b4fc; }
-.state-badge.relax { background: #3f1e1e; color: #fca5a5; }
-.state-badge.remind { background: #5f3a1e; color: #fcd34d; }
-.state-badge.away { background: #1e3f2e; color: #6ee7b7; }
-.state-badge.rest { background: #3f1e3f; color: #c4b5fd; }
-.state-badge.idle { background: #1e293b; color: #64748b; }
+.badge-text {
+  font-size: var(--text-sm);
+  color: var(--badge-color);
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
 
-.timer {
-  font-size: 56px;
+.badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+/* ========== 计时器 ========== */
+.timer-section {
+  text-align: center;
+  margin-bottom: var(--space-8);
+}
+
+.timer-value {
+  font-size: var(--text-2xl);
   font-weight: 700;
+  color: var(--color-text-1);
   font-variant-numeric: tabular-nums;
-  margin: 12px 0 4px;
+  letter-spacing: 3px;
+  margin-bottom: var(--space-2);
+  line-height: 1.2;
+  text-shadow: 0 0 30px hsl(215 90% 60% / 0.15);
 }
 
 .timer-label {
-  color: #64748b;
-  font-size: 14px;
-  margin-bottom: 20px;
+  font-size: var(--text-sm);
+  color: var(--color-text-2);
+  letter-spacing: 0.3px;
 }
 
+/* ========== 信息网格 ========== */
 .info-grid {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 24px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-3);
+  width: 100%;
+  margin-bottom: var(--space-6);
 }
 
 .info-item {
-  flex: 1;
-  background: #1e293b;
-  border-radius: 12px;
-  padding: 12px 8px;
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.2s ease;
+  border: 1px solid transparent;
 }
 
-.info-icon {
-  font-size: 20px;
-  display: block;
-  margin-bottom: 4px;
+.info-item:hover {
+  background: var(--color-surface-3);
+  border-color: var(--color-surface-4);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hover);
 }
 
 .info-label {
-  font-size: 11px;
-  color: #64748b;
-  display: block;
+  font-size: var(--text-xs);
+  color: var(--color-text-2);
+  margin-bottom: var(--space-1);
+  letter-spacing: 0.5px;
 }
 
 .info-value {
-  font-size: 13px;
+  font-size: var(--text-base);
   font-weight: 600;
-  margin-top: 2px;
+  color: var(--color-text-1);
+  font-variant-numeric: tabular-nums;
 }
 
+.info-value.dim {
+  color: var(--color-warning);
+}
+
+.info-value.danger {
+  color: var(--color-danger);
+}
+
+.info-value.warn {
+  color: var(--color-warning);
+}
+
+.info-value.stale {
+  color: var(--color-text-3);
+}
+
+/* ========== 操作按钮 ========== */
 .actions {
   display: flex;
-  gap: 12px;
-  justify-content: center;
-  margin-bottom: 20px;
+  gap: var(--space-3);
+  width: 100%;
+  margin-bottom: var(--space-4);
 }
 
 .btn {
-  padding: 12px 24px;
+  flex: 1;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--text-base);
+  font-weight: 500;
   border: none;
-  border-radius: 10px;
-  font-size: 15px;
   cursor: pointer;
-  transition: opacity 0.2s;
+  transition: all 0.15s ease;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn:disabled {
@@ -224,33 +410,70 @@ onUnmounted(() => {
 }
 
 .btn-primary {
-  background: #3b82f6;
-  color: white;
-  width: 100%;
+  background: var(--color-accent);
+  color: #fff;
 }
 
 .btn-secondary {
-  background: #334155;
-  color: #e2e8f0;
-  flex: 1;
+  background: transparent;
+  border: 1px solid var(--color-surface-4);
+  color: var(--color-text-2);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text-1);
 }
 
 .btn-danger {
-  background: #7f1d1d;
-  color: #fca5a5;
-  flex: 1;
+  background: hsl(0 75% 55% / 0.15);
+  color: var(--color-danger);
 }
 
+.btn-danger:hover:not(:disabled) {
+  background: hsl(0 75% 55% / 0.25);
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* ========== 建议提示 ========== */
 .suggestion {
-  background: #1e293b;
-  border-radius: 12px;
-  padding: 16px;
-  text-align: left;
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
 }
 
-.suggestion p {
-  font-size: 14px;
-  line-height: 1.6;
-  color: #94a3b8;
+.suggestion-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.suggestion.success {
+  color: var(--color-success);
+}
+
+.suggestion.error {
+  color: var(--color-danger);
+}
+
+.suggestion.info {
+  color: var(--color-text-2);
+}
+
+.suggestion-text {
+  flex: 1;
 }
 </style>

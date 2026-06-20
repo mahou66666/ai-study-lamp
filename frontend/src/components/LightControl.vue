@@ -1,240 +1,406 @@
 <template>
   <div class="light-control">
-    <h2>灯光控制</h2>
-
-    <div class="light-preview" :style="previewStyle">
-      <div class="bulb">💡</div>
-      <div class="preview-label">{{ current.mode }}</div>
+    <!-- 错误提示 -->
+    <div v-if="errorMsg" class="error-banner">
+      {{ errorMsg }}
+    </div>
+    <div v-if="persistentError" class="error-banner persistent">
+      {{ persistentError }}
     </div>
 
-    <div class="control-group">
-      <label>模式</label>
+    <!-- 灯光预览圆盘 -->
+    <div class="preview-section">
+      <div class="light-preview" :style="previewStyle">
+        <div class="glow-ring" :style="glowStyle"></div>
+      </div>
+      <div class="preview-label">
+        <span>当前模式: {{ currentModeLabel }}</span>
+        <span class="preview-brightness">亮度 {{ brightness }} / 255</span>
+      </div>
+    </div>
+
+    <!-- 模式选择 -->
+    <section class="section">
+      <h2 class="section-title">灯光模式</h2>
       <div class="mode-grid">
         <button
-          v-for="mode in modes"
-          :key="mode.key"
+          v-for="m in modes"
+          :key="m.key"
           class="mode-btn"
-          :class="{ active: current.mode === mode.key }"
-          @click="switchMode(mode.key)"
+          :class="{ active: m.key === currentMode }"
+          @click="switchMode(m.key)"
         >
-          {{ mode.label }}
+          <span class="mode-icon">
+            <svg v-if="m.key === 'focus'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
+            <svg v-if="m.key === 'night'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            <svg v-if="m.key === 'eye_care'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <svg v-if="m.key === 'relax'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path><path d="M8 12h8"></path></svg>
+            <svg v-if="m.key === 'alert'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+            <svg v-if="m.key === 'eco'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M14 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 14 2z"></path></svg>
+          </span>
+          <span class="mode-name">{{ m.label }}</span>
+          <span class="mode-bar" :style="{ width: (m.brightness / 255) * 100 + '%' }"></span>
         </button>
       </div>
-    </div>
+    </section>
 
-    <div class="control-group">
-      <label>亮度: {{ current.brightness }}</label>
-      <input
-        type="range"
-        min="0"
-        max="255"
-        v-model.number="current.brightness"
-        @change="applyBrightness"
-        class="brightness-slider"
-      />
-    </div>
+    <!-- 亮度调节 -->
+    <section class="section">
+      <h2 class="section-title">亮度调节</h2>
+      <div class="brightness-row">
+        <input
+          type="range"
+          min="0"
+          max="255"
+          :value="brightness"
+          @input="onBrightnessInput"
+          class="brightness-slider"
+          :style="{ background: `linear-gradient(to right, var(--color-accent) ${(brightness / 255) * 100}%, var(--color-surface-4) ${(brightness / 255) * 100}%)` }"
+        />
+        <span class="brightness-value">{{ brightness }}</span>
+      </div>
+    </section>
 
-    <div class="control-group">
-      <label>颜色</label>
+    <!-- 颜色选择 -->
+    <section class="section">
+      <h2 class="section-title">颜色选择</h2>
       <div class="color-row">
         <button
-          v-for="c in colors"
+          v-for="c in colorOptions"
           :key="c.key"
           class="color-btn"
-          :class="{ active: current.color === c.key }"
           :style="{ background: c.hex }"
+          :class="{ active: c.key === currentColor, light: c.key === 'white' || c.key === 'cool' }"
           @click="switchColor(c.key)"
-        />
+          :aria-label="c.label"
+        ></button>
       </div>
-    </div>
-
-    <div v-if="error" class="error">{{ error }}</div>
+    </section>
   </div>
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { getLightStatus, controlLight } from '../api/index.js'
 
 const modes = [
-  { key: 'focus', label: '专注白光' },
-  { key: 'night', label: '夜间暖光' },
-  { key: 'supplement', label: '护眼补光' },
-  { key: 'relax', label: '放松呼吸灯' },
-  { key: 'remind', label: '提醒闪烁' },
-  { key: 'eco', label: '节能' },
+  { key: 'focus', label: '专注白光', brightness: 200, color: 'white', desc: '冷白光' },
+  { key: 'night', label: '夜间暖光', brightness: 120, color: 'warm', desc: '暖黄光' },
+  { key: 'eye_care', label: '护眼补光', brightness: 180, color: 'warm', desc: '柔和暖白' },
+  { key: 'relax', label: '放松呼吸', brightness: 100, color: 'blue', desc: '蓝紫光' },
+  { key: 'alert', label: '提醒闪烁', brightness: 255, color: 'red', desc: '红光闪烁' },
+  { key: 'eco', label: '节能模式', brightness: 40, color: 'white', desc: '最低亮度' },
 ]
 
-const colors = [
-  { key: 'white', hex: '#fef3c7' },
-  { key: 'warm', hex: '#fcd34d' },
-  { key: 'cool', hex: '#e0e7ff' },
-  { key: 'red', hex: '#fca5a5' },
-  { key: 'green', hex: '#6ee7b7' },
-  { key: 'blue', hex: '#93c5fd' },
+const colorOptions = [
+  { key: 'white', hex: '#ffffff', label: '白色' },
+  { key: 'warm', hex: '#ffaa55', label: '暖黄' },
+  { key: 'cool', hex: '#ddeeff', label: '冷白' },
+  { key: 'red', hex: '#ff4444', label: '红色' },
+  { key: 'green', hex: '#44dd88', label: '绿色' },
+  { key: 'blue', hex: '#4488ff', label: '蓝色' },
 ]
 
-const current = ref({
-  mode: 'focus',
-  color: 'white',
-  brightness: 180,
-  effect: 'stable',
+const currentMode = ref('focus')
+const currentColor = ref('white')
+const brightness = ref(180)
+const errorMsg = ref('')
+const persistentError = ref('')
+const failCount = ref(0)
+const debounceTimer = ref(null)
+const previousState = ref({ mode: 'focus', color: 'white', brightness: 180 })
+
+const currentModeLabel = computed(() => {
+  const found = modes.find((m) => m.key === currentMode.value)
+  return found ? found.label : currentMode.value
 })
 
-const error = ref('')
-
-const previewStyle = computed(() => {
-  const colorMap = {
-    white: '#fef3c7',
-    warm: '#fcd34d',
-    cool: '#e0e7ff',
-    red: '#fca5a5',
-    green: '#6ee7b7',
-    blue: '#93c5fd',
-  }
-  const opacity = current.value.brightness / 255
-  return {
-    background: colorMap[current.value.color] || '#fef3c7',
-    opacity: 0.3 + opacity * 0.7,
-  }
+const colorHex = computed(() => {
+  const found = colorOptions.find((c) => c.key === currentColor.value)
+  return found ? found.hex : '#ffffff'
 })
 
-async function switchMode(mode) {
-  error.value = ''
+const previewStyle = computed(() => ({
+  background: colorHex.value,
+  opacity: Math.max(brightness.value / 255, 0.15),
+}))
+
+const glowStyle = computed(() => ({
+  boxShadow: `0 0 40px ${colorHex.value}`,
+  opacity: 0.3 + (brightness.value / 255) * 0.4,
+}))
+
+async function sendControl(params) {
   try {
-    current.value.mode = mode
-    await controlLight({
-      mode,
-      color: current.value.color,
-      brightness: current.value.brightness,
-      effect: 'stable',
-    })
+    await controlLight(params)
+    failCount.value = 0
+    persistentError.value = ''
+    errorMsg.value = ''
+    // Save as previous state on success
+    previousState.value = { ...params }
   } catch {
-    error.value = '控制失败，请检查连接'
+    failCount.value++
+    if (failCount.value >= 3) {
+      persistentError.value = '设备可能已断开，请检查硬件连接'
+    } else {
+      errorMsg.value = '灯光控制指令发送失败，请检查设备连接'
+      setTimeout(() => { errorMsg.value = '' }, 3000)
+    }
+    // Rollback
+    currentMode.value = previousState.value.mode
+    currentColor.value = previousState.value.color
+    brightness.value = previousState.value.brightness
   }
 }
 
-async function applyBrightness() {
-  error.value = ''
-  try {
-    await controlLight({
-      mode: current.value.mode,
-      color: current.value.color,
-      brightness: current.value.brightness,
-      effect: 'stable',
-    })
-  } catch {
-    error.value = '控制失败，请检查连接'
-  }
+async function switchMode(modeKey) {
+  const found = modes.find((m) => m.key === modeKey)
+  if (!found || found.key === currentMode.value) return
+  currentMode.value = modeKey
+  currentColor.value = found.color
+  brightness.value = found.brightness
+  await sendControl({ mode: modeKey, color: found.color, brightness: found.brightness })
 }
 
-async function switchColor(color) {
-  error.value = ''
-  try {
-    current.value.color = color
-    await controlLight({
-      mode: current.value.mode,
-      color,
-      brightness: current.value.brightness,
-      effect: 'stable',
-    })
-  } catch {
-    error.value = '控制失败，请检查连接'
-  }
+function onBrightnessInput(e) {
+  const val = parseInt(e.target.value, 10)
+  brightness.value = val
+  if (debounceTimer.value) clearTimeout(debounceTimer.value)
+  debounceTimer.value = setTimeout(() => {
+    sendControl({ mode: currentMode.value, color: currentColor.value, brightness: val })
+  }, 300)
 }
 
-// Load initial state
-getLightStatus()
-  .then(data => {
-    if (data) Object.assign(current.value, data)
-  })
-  .catch(() => {})
+async function switchColor(colorKey) {
+  if (colorKey === currentColor.value) return
+  currentColor.value = colorKey
+  await sendControl({ mode: currentMode.value, color: colorKey, brightness: brightness.value })
+}
+
+onMounted(async () => {
+  try {
+    const status = await getLightStatus()
+    currentMode.value = status.mode || 'focus'
+    currentColor.value = status.color || 'white'
+    brightness.value = status.brightness ?? 180
+    previousState.value = { mode: currentMode.value, color: currentColor.value, brightness: brightness.value }
+  } catch {
+    // 使用默认值
+  }
+})
 </script>
 
 <style scoped>
-.light-control h2 {
-  font-size: 18px;
-  margin-bottom: 16px;
+.light-control {
+  padding-bottom: var(--space-4);
+}
+
+/* 错误提示 */
+.error-banner {
+  padding: var(--space-3) var(--space-4);
+  background: hsl(0 75% 55% / 0.15);
+  color: var(--color-danger);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  text-align: center;
+  margin-bottom: var(--space-3);
+  animation: fadeIn 0.2s ease;
+}
+
+.error-banner.persistent {
+  background: hsl(0 75% 55% / 0.25);
+  font-weight: 500;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 预览区域 */
+.preview-section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-6) 0;
 }
 
 .light-preview {
   width: 120px;
   height: 120px;
-  margin: 0 auto 24px;
   border-radius: 50%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border: 3px solid #334155;
-  transition: background 0.5s, opacity 0.5s;
+  position: relative;
+  transition: background 0.5s ease, opacity 0.5s ease;
 }
 
-.bulb {
-  font-size: 36px;
+.glow-ring {
+  position: absolute;
+  top: -20px;
+  left: -20px;
+  right: -20px;
+  bottom: -20px;
+  border-radius: 50%;
+  transition: box-shadow 0.5s ease, opacity 0.5s ease;
+  pointer-events: none;
 }
 
 .preview-label {
-  font-size: 12px;
-  color: #0f172a;
-  margin-top: 4px;
+  margin-top: var(--space-4);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
-.control-group {
-  margin-bottom: 20px;
+.preview-label span:first-child {
+  font-size: var(--text-base);
+  color: var(--color-text-1);
+  font-weight: 500;
 }
 
-.control-group label {
-  display: block;
-  font-size: 13px;
-  color: #94a3b8;
-  margin-bottom: 8px;
+.preview-brightness {
+  font-size: var(--text-xs);
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
 }
 
+/* 区块 */
+.section {
+  margin-bottom: var(--space-6);
+}
+
+.section-title {
+  font-size: var(--text-sm);
+  color: var(--color-text-2);
+  margin-bottom: var(--space-3);
+  font-weight: 500;
+}
+
+/* 模式网格 */
 .mode-grid {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .mode-btn {
-  padding: 10px 8px;
-  background: #1e293b;
-  border: 1px solid #334155;
-  border-radius: 8px;
-  color: #94a3b8;
-  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-3) var(--space-2);
+  background: var(--color-surface-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: all 0.2s;
+  text-align: center;
+  transition: all 0.15s ease;
+  gap: var(--space-1);
+  min-height: 72px;
+}
+
+.mode-btn:hover {
+  background: var(--color-surface-3);
+}
+
+.mode-btn:active {
+  transform: scale(0.97);
 }
 
 .mode-btn.active {
-  background: #1e3a5f;
-  border-color: #3b82f6;
-  color: #93c5fd;
+  border-color: var(--color-accent);
+  background: var(--color-accent-muted);
+}
+
+.mode-icon {
+  color: var(--color-text-2);
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mode-btn.active .mode-icon {
+  color: var(--color-accent);
+}
+
+.mode-name {
+  font-size: var(--text-xs);
+  color: var(--color-text-1);
+  font-weight: 500;
+}
+
+.mode-bar {
+  height: 2px;
+  background: var(--color-accent);
+  border-radius: 1px;
+  max-width: 100%;
+  transition: width 0.3s ease;
+}
+
+.mode-btn:not(.active) .mode-bar {
+  background: var(--color-surface-4);
+}
+
+/* 亮度滑块 */
+.brightness-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .brightness-slider {
-  width: 100%;
+  flex: 1;
+  -webkit-appearance: none;
   appearance: none;
-  height: 6px;
-  border-radius: 3px;
-  background: #334155;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-full);
   outline: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
 }
 
 .brightness-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: #3b82f6;
+  background: #fff;
+  border: none;
   cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0 0 0 / 0.3);
+  transition: transform 0.15s ease;
 }
 
+.brightness-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+.brightness-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0 0 0 / 0.3);
+}
+
+.brightness-value {
+  font-size: var(--text-base);
+  color: var(--color-text-1);
+  font-variant-numeric: tabular-nums;
+  min-width: 28px;
+  text-align: right;
+}
+
+/* 颜色选择 */
 .color-row {
   display: flex;
-  gap: 10px;
+  gap: var(--space-4);
+  justify-content: center;
 }
 
 .color-btn {
@@ -243,18 +409,23 @@ getLightStatus()
   border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
-  transition: border-color 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+  position: relative;
+}
+
+.color-btn:hover {
+  transform: scale(1.1);
 }
 
 .color-btn.active {
-  border-color: #e2e8f0;
+  outline: 2px solid #fff;
+  outline-offset: 3px;
 }
 
-.error {
-  background: #7f1d1d;
-  color: #fca5a5;
-  padding: 10px 14px;
-  border-radius: 8px;
-  font-size: 13px;
+.color-btn.light.active {
+  outline-color: var(--color-text-3);
 }
 </style>

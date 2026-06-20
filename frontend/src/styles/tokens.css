@@ -1,0 +1,137 @@
+/* ==================== 色彩系统 ==================== */
+:root {
+  /* 基础色板 - 背景色 */
+  --color-surface-1: hsl(220 25% 7%);
+  --color-surface-2: hsl(220 20% 12%);
+  --color-surface-3: hsl(220 15% 18%);
+  --color-surface-4: hsl(220 10% 25%);
+
+  /* 基础色板 - 文字色 */
+  --color-text-1: hsl(220 15% 90%);
+  --color-text-2: hsl(220 10% 65%);
+  --color-text-3: hsl(220 5% 45%);
+
+  /* 主强调色 */
+  --color-accent: hsl(215 90% 60%);
+  --color-accent-hover: hsl(215 90% 70%);
+  --color-accent-muted: hsl(215 30% 20%);
+
+  /* 语义色 - 状态指示 */
+  --color-success: hsl(160 70% 45%);
+  --color-warning: hsl(38 90% 55%);
+  --color-danger: hsl(0 75% 55%);
+  --color-info: hsl(200 70% 55%);
+
+  /* 学习状态色 */
+  --color-state-focus: hsl(215 90% 60%);
+  --color-state-night: hsl(250 70% 65%);
+  --color-state-relax: hsl(25 85% 60%);
+  --color-state-posture: hsl(45 95% 55%);
+  --color-state-away: hsl(150 65% 50%);
+  --color-state-rest: hsl(280 65% 60%);
+  --color-state-idle: hsl(220 10% 50%);
+}
+
+/* ==================== 间距系统 ==================== */
+:root {
+  --space-1: 6px;
+  --space-2: 10px;
+  --space-3: 14px;
+  --space-4: 18px;
+  --space-5: 22px;
+  --space-6: 28px;
+  --space-8: 36px;
+  --space-10: 44px;
+}
+
+/* ==================== 圆角 ==================== */
+:root {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-full: 9999px;
+}
+
+/* ==================== 阴影 ==================== */
+:root {
+  --shadow-sm: 0 1px 4px rgba(0 0 0 / 0.3);
+  --shadow-md: 0 4px 12px rgba(0 0 0 / 0.4);
+  --shadow-hover: 0 2px 8px rgba(0 0 0 / 0.4);
+  --shadow-focus: 0 0 0 2px hsl(215 90% 60% / 0.3);
+  --shadow-glow: 0 0 20px hsl(215 90% 60% / 0.15);
+}
+
+/* ==================== 字号层级 ==================== */
+:root {
+  --text-xs: 16px;
+  --text-sm: 18px;
+  --text-base: 20px;
+  --text-lg: 24px;
+  --text-xl: 30px;
+  --text-2xl: 42px;
+  --text-3xl: 56px;
+}
+
+/* ==================== 全局滚动条 ==================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-surface-4) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--color-surface-4);
+  border-radius: 2px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-3);
+}
+
+/* ==================== 盒模型 ==================== */
+*,
+*::before,
+*::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* ==================== 动画 ==================== */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@keyframes breathing {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.05); opacity: 0.7; }
+}
+
+@keyframes skeleton-pulse {
+  0% { opacity: 0.3; }
+  50% { opacity: 0.7; }
+  100% { opacity: 0.3; }
+}
+
+@keyframes pulse-ring {
+  0%, 100% { box-shadow: 0 0 0 0 hsl(0 75% 55% / 0.4); }
+  50% { box-shadow: 0 0 0 8px hsl(0 75% 55% / 0); }
+}
+
+@keyframes glow-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.8; }
+}
