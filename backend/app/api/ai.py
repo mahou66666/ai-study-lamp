@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.study import AIAdviceLog, StudySession, SensorRecord
 from app.services.ai_agent import AIAgentService
-from app.services.light_service import light_service
+from app.services.light_service import default_color_for_mode, light_service
 from app.schemas.response import APIResponse, ErrorCode, error_response, get_http_status
 from app.schemas.ai import ChatRequest, ChatResponse, ReportSummaryRequest, PresetMessagesResponse, StudyContext
 from app.utils.timeutil import utcnow
@@ -75,7 +75,9 @@ async def chat(request: ChatRequest, db: Session = Depends(get_db)):
                 effect = "breathing" if "breath" in light_mode else "blink" if "blink" in light_mode else "stable"
                 light_service.apply(
                     mode=light_mode, brightness=brightness,
-                    color="#ffffff", effect=effect, source="ai",
+                    color=default_color_for_mode(light_mode),
+                    effect=effect,
+                    source="ai",
                     reason=f"AI建议: {result.get('suggestion', '')[:50]}",
                     db=db, session_id=effective_session_id,
                 )

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.models.study import SensorRecord, StudySession
 from app.schemas.enums import StudyState
 from app.services.rule_engine import RuleEngine, SensorSnapshot
-from app.services.light_service import light_service
+from app.services.light_service import default_color_for_mode, light_service
 from app.utils.timeutil import utcnow, to_utc
 
 
@@ -100,11 +100,20 @@ class SensorService:
         ).order_by(StudySession.start_time.desc()).first()
         return session.id if session else None
 
-    def get_latest_light_data(self, db: Session) -> int:
+    def get_latest_light_data(
+        self,
+        db: Session,
+        session_id: int | None = None,
+    ) -> int:
         """获取最近一次光照传感器数据。"""
-        record = db.query(SensorRecord).filter(
+        query = db.query(SensorRecord).filter(
             SensorRecord.ambient_light_lux.isnot(None)
-        ).order_by(SensorRecord.created_at.desc()).first()
+        )
+        if session_id is None:
+            query = query.filter(SensorRecord.session_id.is_(None))
+        else:
+            query = query.filter(SensorRecord.session_id == session_id)
+        record = query.order_by(SensorRecord.created_at.desc()).first()
         return record.ambient_light_lux if record else 500
 
     def build_snapshot(self, db: Session, session_id: int | None = None) -> SensorSnapshot:
@@ -112,18 +121,28 @@ class SensorService:
 
         分别查询最新光照和视觉记录并合并，避免光照记录覆盖视觉状态。
         """
-        latest_light = (
-            db.query(SensorRecord)
-            .filter(SensorRecord.ambient_light_lux.isnot(None))
-            .order_by(SensorRecord.created_at.desc())
-            .first()
+        light_query = db.query(SensorRecord).filter(
+            SensorRecord.ambient_light_lux.isnot(None)
         )
-        latest_vision = (
-            db.query(SensorRecord)
-            .filter(SensorRecord.focus_score.isnot(None))
-            .order_by(SensorRecord.created_at.desc())
-            .first()
+        vision_query = db.query(SensorRecord).filter(
+            SensorRecord.focus_score.isnot(None)
         )
+        if session_id is None:
+            light_query = light_query.filter(SensorRecord.session_id.is_(None))
+            vision_query = vision_query.filter(SensorRecord.session_id.is_(None))
+        else:
+            light_query = light_query.filter(
+                SensorRecord.session_id == session_id
+            )
+            vision_query = vision_query.filter(
+                SensorRecord.session_id == session_id
+            )
+        latest_light = light_query.order_by(
+            SensorRecord.created_at.desc()
+        ).first()
+        latest_vision = vision_query.order_by(
+            SensorRecord.created_at.desc()
+        ).first()
 
         # 计算学习时长
         study_duration = 0
@@ -140,7 +159,12 @@ class SensorService:
 
         # 拼装快照：光照来自 light 记录，视觉来自 vision 记录
         snapshot = SensorSnapshot(
-            ambient_light=latest_light.ambient_light_lux if (latest_light and latest_light.ambient_light_lux) else 500,
+            ambient_light=(
+                latest_light.ambient_light_lux
+                if latest_light
+                and latest_light.ambient_light_lux is not None
+                else 500
+            ),
             user_present=latest_vision.person_present if (latest_vision and latest_vision.person_present is not None) else True,
             head_down=latest_vision.head_down if (latest_vision and latest_vision.head_down is not None) else False,
             head_down_duration=latest_vision.head_down_duration_s if latest_vision else 0,
@@ -163,7 +187,7 @@ class SensorService:
 
         # 如果是视觉数据，确保有光照值
         if is_vision_data and snapshot.ambient_light == 500:
-            snapshot.ambient_light = self.get_latest_light_data(db)
+            snapshot.ambient_light = self.get_latest_light_data(db, session_id)
 
         # 执行规则引擎
         actions = self._rule_engine.evaluate(snapshot, session_id)
@@ -175,6 +199,17 @@ class SensorService:
             if not has_state_change and session_id:
                 session = db.get(StudySession, session_id)
                 if session and session.state in RECOVERABLE_STATES:
+                    if (
+                        snapshot.ambient_light
+                        >= self._rule_engine.LOW_LIGHT_THRESHOLD
+                    ):
+                        actions.append({
+                            "type": "light_control",
+                            "mode": "focus_white",
+                            "brightness": 180,
+                            "effect": "stable",
+                            "reason": "恢复在座，恢复专注灯光",
+                        })
                     actions.append({
                         "type": "state_change",
                         "state": StudyState.FOCUS.value,
@@ -184,6 +219,16 @@ class SensorService:
         results = []
         for action in actions:
             if action["type"] == "light_control":
+                if (
+                    action["mode"] == "eye_care"
+                    and light_service.get_source() in {"manual", "ai"}
+                ):
+                    results.append({
+                        "type": "light_control_skipped",
+                        "mode": action["mode"],
+                        "reason": "manual_or_ai_light_has_priority",
+                    })
+                    continue
                 self._execute_light_action(action, db, session_id)
                 results.append({
                     "type": "light_control",
@@ -221,7 +266,7 @@ class SensorService:
         light_service.apply(
             mode=mode,
             brightness=brightness,
-            color="#ffffff",
+            color=default_color_for_mode(mode),
             effect=effect,
             source="rule",
             reason=reason,

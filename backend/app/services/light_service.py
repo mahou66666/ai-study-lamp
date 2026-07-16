@@ -9,6 +9,20 @@ from sqlalchemy.orm import Session
 from app.utils.timeutil import utcnow
 
 
+MODE_DEFAULT_COLORS = {
+    "focus_white": "#ffffff",
+    "night_warm": "#ff9933",
+    "eye_care": "#b8d8ff",
+    "relax_breath": "#4488ff",
+    "alert_blink": "#ff4444",
+    "eco_dim": "#ffffff",
+}
+
+
+def default_color_for_mode(mode: str | None) -> str:
+    return MODE_DEFAULT_COLORS.get(mode or "", "#ffffff")
+
+
 class LightService:
     """灯光状态管理。"""
 
@@ -19,10 +33,14 @@ class LightService:
             "color": "#ffffff",
             "effect": "stable"
         }
+        self._current_source = "rule"
 
     def get_status(self) -> dict:
         """获取当前灯光状态。"""
         return dict(self._current)
+
+    def get_source(self) -> str:
+        return self._current_source
 
     def apply(
         self,
@@ -44,6 +62,7 @@ class LightService:
             self._current["color"] = color
         if effect is not None:
             self._current["effect"] = effect
+        self._current_source = source
 
         log = LightControlLog(
             session_id=session_id,

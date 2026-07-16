@@ -39,7 +39,11 @@ def receive_light_data(data: LightData, db: Session = Depends(get_db)):
         )
 
         # 4. 调用规则引擎
-        actions = sensor_service.process_sensor_data(db, session_id)
+        actions = (
+            sensor_service.process_sensor_data(db, session_id)
+            if session_id is not None
+            else []
+        )
 
         return APIResponse(
             code=0,
@@ -77,7 +81,15 @@ def receive_vision_data(data: VisionData, db: Session = Depends(get_db)):
         )
 
         # 3. 调用规则引擎（视觉数据需要补充光照数据）
-        actions = sensor_service.process_sensor_data(db, session_id, is_vision_data=True)
+        actions = (
+            sensor_service.process_sensor_data(
+                db,
+                session_id,
+                is_vision_data=True,
+            )
+            if session_id is not None
+            else []
+        )
 
         return APIResponse(
             code=0,

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *.db
+.venv/
 .env
 
 # Node
@@ -11,13 +12,16 @@ dist/
 # PlatformIO
 .pio/
 .pioenvs/
+compile_commands.json
 
 # Claude Code
 .claude/
+.codex-doc-review/
 
 # IDE
 .vscode/
 .idea/
+*.code-workspace
 
 # OS
 .DS_Store
@@ -25,4 +29,10 @@ Thumbs.db
 
 # Sensitive
 hardware/src/config.h
+hardware/src/xg_device_config.h
 *.pem
+
+# Local generated notes
+docs/ppt_slide_text.txt
+docs/报销器件汇总表.md
+docs/报销器件汇总表.assets/

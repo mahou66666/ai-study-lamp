@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.study import StudySession, SensorRecord, LightControlLog
-from app.services.light_service import light_service
+from app.services.light_service import default_color_for_mode, light_service
 from app.schemas.response import APIResponse, ErrorCode, error_response, get_http_status
 from app.schemas.study import StudyStatus, StudySessionDetail, StudySessionList
 from app.schemas.enums import StudyState, LightMode
@@ -29,7 +29,7 @@ def control_light(db: Session, mode: str, brightness: int, reason: str, session_
     light_service.apply(
         mode=mode,
         brightness=brightness,
-        color="#ffffff",
+        color=default_color_for_mode(mode),
         effect=effect,
         source="rule",
         reason=reason,
@@ -154,6 +154,47 @@ def get_study_status(db: Session = Depends(get_db)):
     try:
         # 1. 查询当前进行中的会话
         session = get_active_session(db)
+        session_filter = (
+            SensorRecord.session_id == session.id
+            if session
+            else SensorRecord.session_id.is_(None)
+        )
+
+        # 2. 查询最近一条 sensor_record
+        latest_light = (
+            db.query(SensorRecord)
+            .filter(
+                session_filter,
+                SensorRecord.ambient_light_lux.isnot(None),
+            )
+            .order_by(SensorRecord.created_at.desc())
+            .first()
+        )
+        latest_vision = (
+            db.query(SensorRecord)
+            .filter(
+                session_filter,
+                SensorRecord.focus_score.isnot(None),
+            )
+            .order_by(SensorRecord.created_at.desc())
+            .first()
+        )
+
+        ambient_light = (
+            latest_light.ambient_light_lux
+            if latest_light
+            else 0
+        )
+        person_present = (
+            latest_vision.person_present
+            if latest_vision and latest_vision.person_present is not None
+            else False
+        )
+        head_down = (
+            latest_vision.head_down
+            if latest_vision and latest_vision.head_down is not None
+            else False
+        )
 
         if not session:
             return APIResponse(
@@ -161,18 +202,13 @@ def get_study_status(db: Session = Depends(get_db)):
                 data=StudyStatus(
                     state="idle",
                     durationSec=0,
-                    ambientLightLux=0,
-                    personPresent=False,
-                    headDown=False,
-                    suggestion=""
+                    ambientLightLux=ambient_light,
+                    personPresent=person_present,
+                    headDown=head_down,
+                    suggestion="",
                 ),
-                message="ok"
+                message="ok",
             )
-
-        # 2. 查询最近一条 sensor_record
-        latest_sensor = db.query(SensorRecord).order_by(
-            SensorRecord.created_at.desc()
-        ).first()
 
         # 3. 计算已学时长（秒）
         start_time = session.start_time
@@ -181,10 +217,6 @@ def get_study_status(db: Session = Depends(get_db)):
         duration_sec = int((utcnow() - start_time).total_seconds())
 
         # 4. 拼装状态数据
-        ambient_light = latest_sensor.ambient_light_lux if (latest_sensor and latest_sensor.ambient_light_lux is not None) else 0
-        person_present = latest_sensor.person_present if (latest_sensor and latest_sensor.person_present is not None) else False
-        head_down = latest_sensor.head_down if (latest_sensor and latest_sensor.head_down is not None) else False
-
         # 5. 生成建议文字
         suggestion = ""
         if ambient_light > 0 and ambient_light < 300:

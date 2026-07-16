@@ -122,6 +122,7 @@ class TestSensorAndRuleEngine:
         light = client.get("/api/light/status").json()["data"]
         assert light["mode"] == "eye_care"
         assert light["brightness"] == 220
+        assert light["color"] == "#b8d8ff"
 
         study = client.get("/api/study/status").json()["data"]
         assert study["state"] == "focus"  # eye_care 无 state_change
@@ -138,6 +139,7 @@ class TestSensorAndRuleEngine:
         assert light["mode"] == "alert_blink"
         assert light["brightness"] == 255
         assert light["effect"] == "blink"
+        assert light["color"] == "#ff4444"
 
         study = client.get("/api/study/status").json()["data"]
         assert study["state"] == "posture_warn"
@@ -170,6 +172,117 @@ class TestSensorAndRuleEngine:
         light = client.get("/api/light/status").json()["data"]
         assert light["mode"] == "alert_blink"
 
+    def test_status_fuses_latest_light_and_vision_streams(self, client):
+        client.post("/api/study/start")
+        client.post("/api/sensor/vision", json={
+            "userPresent": True, "headDown": True,
+            "headDownDuration": 12, "focusScore": 65,
+        })
+        client.post("/api/sensor/light", json={
+            "deviceId": "xg_lamp_001", "ambientLight": 123,
+        })
+
+        status = client.get("/api/study/status").json()["data"]
+        assert status["ambientLightLux"] == 123
+        assert status["personPresent"] is True
+        assert status["headDown"] is True
+
+    def test_idle_sensor_uploads_do_not_override_manual_light(self, client):
+        manual = {
+            "mode": "relax_breath",
+            "brightness": 100,
+            "color": "#4488ff",
+            "effect": "breathing",
+            "source": "manual",
+            "reason": "integration test",
+        }
+        client.post("/api/light/control", json=manual)
+
+        light_upload = client.post("/api/sensor/light", json={
+            "deviceId": "xg_lamp_001", "ambientLight": 5,
+        })
+        vision_upload = client.post("/api/sensor/vision", json={
+            "userPresent": False, "headDown": False,
+            "headDownDuration": 0, "focusScore": 0,
+        })
+
+        assert light_upload.json()["data"]["actions"] == []
+        assert vision_upload.json()["data"]["actions"] == []
+        light = client.get("/api/light/status").json()["data"]
+        assert light["mode"] == "relax_breath"
+        assert light["brightness"] == 100
+        status = client.get("/api/study/status").json()["data"]
+        assert status["state"] == "idle"
+        assert status["ambientLightLux"] == 5
+        assert status["personPresent"] is False
+
+    def test_manual_light_survives_repeated_low_light_uploads(self, client):
+        client.post("/api/study/start")
+        client.post("/api/sensor/vision", json={
+            "userPresent": True, "headDown": False,
+            "headDownDuration": 0, "focusScore": 90,
+        })
+        client.post("/api/light/control", json={
+            "mode": "night_warm",
+            "brightness": 120,
+            "color": "#ff9933",
+            "effect": "stable",
+            "source": "manual",
+            "reason": "integration test",
+        })
+
+        for lux in (20, 21, 22):
+            client.post("/api/sensor/light", json={
+                "deviceId": "xg_lamp_001", "ambientLight": lux,
+            })
+
+        light = client.get("/api/light/status").json()["data"]
+        assert light["mode"] == "night_warm"
+        assert light["brightness"] == 120
+
+    def test_new_session_does_not_reuse_idle_away_record(self, client):
+        client.post("/api/sensor/vision", json={
+            "userPresent": False, "headDown": False,
+            "headDownDuration": 0, "focusScore": 0,
+        })
+        client.post("/api/study/start")
+        client.post("/api/sensor/light", json={
+            "deviceId": "xg_lamp_001", "ambientLight": 500,
+        })
+
+        status = client.get("/api/study/status").json()["data"]
+        light = client.get("/api/light/status").json()["data"]
+        assert status["state"] == "focus"
+        assert light["mode"] == "focus_white"
+
+    @pytest.mark.parametrize(
+        ("lux", "expected_mode"),
+        [(500, "focus_white"), (200, "eye_care")],
+    )
+    def test_recovery_restores_state_and_light(
+        self,
+        client,
+        lux,
+        expected_mode,
+    ):
+        client.post("/api/study/start")
+        client.post("/api/sensor/light", json={
+            "deviceId": "xg_lamp_001", "ambientLight": lux,
+        })
+        client.post("/api/sensor/vision", json={
+            "userPresent": False, "headDown": False,
+            "headDownDuration": 0, "focusScore": 0,
+        })
+        client.post("/api/sensor/vision", json={
+            "userPresent": True, "headDown": False,
+            "headDownDuration": 0, "focusScore": 90,
+        })
+
+        status = client.get("/api/study/status").json()["data"]
+        light = client.get("/api/light/status").json()["data"]
+        assert status["state"] == "focus"
+        assert light["mode"] == expected_mode
+
 
 # ==================== AI、灯光和日志 ====================
 
@@ -191,6 +304,9 @@ class TestAILightLogs:
         assert advice.light_mode == "relax_breath"
         assert advice.brightness == 120
 
+        light = client.get("/api/light/status").json()["data"]
+        assert light["color"] == "#4488ff"
+
     def test_ai_control_produces_one_log(self, client):
         start = client.post("/api/study/start")
         session_id = start.json()["data"]["sessionId"]
@@ -199,11 +315,17 @@ class TestAILightLogs:
             "message": "我有点累",
             "sessionId": session_id,
         })
+        client.post("/api/sensor/light", json={
+            "deviceId": "xg_lamp_001",
+            "ambientLight": 20,
+        })
 
         logs = client.get(f"/api/light/logs?session_id={session_id}").json()["data"]
         sources = [l["source"] for l in logs]
         assert sources.count("rule") == 1
         assert sources.count("ai") == 1
+        light = client.get("/api/light/status").json()["data"]
+        assert light["mode"] == "relax_breath"
 
 
     def test_invalid_session_id_still_blocks_safety_gate(self, client):

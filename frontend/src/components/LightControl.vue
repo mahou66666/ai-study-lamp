@@ -88,8 +88,8 @@ const modes = LIGHT_MODES
 
 const colorOptions = [
   { key: 'white', hex: '#ffffff', label: '白色' },
-  { key: 'warm', hex: '#ffaa55', label: '暖黄' },
-  { key: 'cool', hex: '#ddeeff', label: '冷白' },
+  { key: 'warm', hex: '#ff9933', label: '暖黄' },
+  { key: 'cool', hex: '#b8d8ff', label: '冷白' },
   { key: 'red', hex: '#ff4444', label: '红色' },
   { key: 'green', hex: '#44dd88', label: '绿色' },
   { key: 'blue', hex: '#4488ff', label: '蓝色' },

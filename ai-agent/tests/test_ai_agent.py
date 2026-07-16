@@ -333,6 +333,41 @@ class TestLLMSuccessPath:
         history = agent_with_key._get_history("s1")
         assert len(history) == 0  # nothing added (invalid, fell through to fallback)
 
+    @patch("httpx.AsyncClient.post")
+    async def test_anthropic_success_returns_valid_result(self, mock_post):
+        agent = AIAgent(
+            api_key="fake-key",
+            api_base="https://api.deepseek.com/anthropic",
+            model="test-model",
+            provider="anthropic",
+        )
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "set_light_mode",
+                    "input": {
+                        "state": "relax",
+                        "lightMode": "relax_breath",
+                        "brightness": 120,
+                        "suggestion": "先休息三分钟，再继续一个小任务。",
+                    },
+                }
+            ]
+        }
+        mock_post.return_value = mock_resp
+
+        result = await agent.chat("我有点累", session_id="s1")
+
+        assert result["state"] == "relax"
+        assert result["lightMode"] == "relax_breath"
+        assert result["brightness"] == 120
+        assert mock_post.call_args.args[0] == "https://api.deepseek.com/anthropic/v1/messages"
+        assert mock_post.call_args.kwargs["headers"]["x-api-key"] == "fake-key"
+        assert mock_post.call_args.kwargs["json"]["tool_choice"]["name"] == "set_light_mode"
+
 
 # ==================== Non-Blocking Retry ====================
 

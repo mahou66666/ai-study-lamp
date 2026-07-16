@@ -17,7 +17,7 @@ import json
 import os
 import httpx
 
-from config import LLM_API_KEY, LLM_API_BASE, LLM_MODEL
+from config import LLM_API_KEY, LLM_API_BASE, LLM_MODEL, LLM_PROVIDER
 
 # --------------- Valid Output Constants ---------------
 
@@ -248,10 +248,22 @@ class AIAgent:
     is responsible for executing light control and logging.
     """
 
-    def __init__(self, api_key: str = "", api_base: str = "", model: str = ""):
+    def __init__(
+        self,
+        api_key: str = "",
+        api_base: str = "",
+        model: str = "",
+        provider: str = "",
+    ):
         self.api_key = api_key or LLM_API_KEY
-        self.api_base = api_base or LLM_API_BASE
+        self.api_base = (api_base or LLM_API_BASE).rstrip("/")
         self.model = model or LLM_MODEL
+        if provider:
+            self.provider = provider
+        elif api_base:
+            self.provider = "anthropic" if "anthropic" in api_base.lower() else "openai"
+        else:
+            self.provider = LLM_PROVIDER
         self.system_prompt = load_system_prompt()
 
         # Session memory: session_id -> list of {role, content}
@@ -291,8 +303,8 @@ class AIAgent:
             try:
                 result = await self._call_llm(user_message, context, session_id)
                 return validate_ai_result(result)
-            except Exception:
-                pass  # fall through to fallback
+            except Exception as exc:
+                print(f"AI LLM call failed; using fallback: {type(exc).__name__}: {exc}")
 
         return fallback_response(user_message, context)
 
@@ -305,6 +317,17 @@ class AIAgent:
         session_id: str | None,
     ) -> dict:
         """Call LLM with tool forcing. All exceptions propagate to chat()."""
+        if self.provider == "anthropic":
+            return await self._call_anthropic_llm(user_message, context, session_id)
+        return await self._call_openai_compatible_llm(user_message, context, session_id)
+
+    async def _call_openai_compatible_llm(
+        self,
+        user_message: str,
+        context: dict | None,
+        session_id: str | None,
+    ) -> dict:
+        """Call OpenAI-compatible /chat/completions API."""
         messages = [{"role": "system", "content": self.system_prompt}]
 
         if session_id:
@@ -376,6 +399,110 @@ class AIAgent:
 
         raise RuntimeError("LLM retry loop exited unexpectedly")
 
+    async def _call_anthropic_llm(
+        self,
+        user_message: str,
+        context: dict | None,
+        session_id: str | None,
+    ) -> dict:
+        """Call Anthropic-compatible /v1/messages API."""
+        messages = []
+
+        if session_id:
+            messages.extend(self._get_history(session_id)[-self.MAX_HISTORY:])
+
+        messages.append({
+            "role": "user",
+            "content": self._build_context_message(user_message, context),
+        })
+
+        async with httpx.AsyncClient(timeout=30) as client:
+            for attempt in range(2):
+                try:
+                    response = await client.post(
+                        self._anthropic_messages_url(),
+                        headers=self._anthropic_headers(),
+                        json={
+                            "model": self.model,
+                            "system": self.system_prompt,
+                            "messages": messages,
+                            "tools": [self._anthropic_light_tool()],
+                            "tool_choice": {
+                                "type": "tool",
+                                "name": "set_light_mode",
+                            },
+                            "temperature": 0.7,
+                            "max_tokens": 300,
+                        },
+                    )
+                    response.raise_for_status()
+
+                    data = response.json()
+                    parsed = self._parse_anthropic_tool_result(data)
+                    result = validate_ai_result(parsed)
+
+                    if session_id:
+                        self._add_to_history(session_id, "user", user_message)
+                        self._add_to_history(session_id, "assistant", result["suggestion"])
+
+                    return result
+
+                except (
+                    httpx.HTTPError,
+                    json.JSONDecodeError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                    ValueError,
+                ):
+                    if attempt == 1:
+                        raise
+                    await asyncio.sleep(1)
+
+        raise RuntimeError("Anthropic LLM retry loop exited unexpectedly")
+
+    def _anthropic_messages_url(self) -> str:
+        """Return Anthropic-compatible messages endpoint."""
+        if self.api_base.endswith("/v1"):
+            return f"{self.api_base}/messages"
+        return f"{self.api_base}/v1/messages"
+
+    def _anthropic_headers(self) -> dict:
+        """Headers accepted by Anthropic-compatible gateways."""
+        return {
+            "x-api-key": self.api_key,
+            "Authorization": f"Bearer {self.api_key}",
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+
+    def _anthropic_light_tool(self) -> dict:
+        tool = LIGHT_CONTROL_TOOL["function"]
+        return {
+            "name": tool["name"],
+            "description": tool["description"],
+            "input_schema": tool["parameters"],
+        }
+
+    def _parse_anthropic_tool_result(self, data: dict) -> dict:
+        """Extract set_light_mode input from Anthropic content blocks."""
+        content = data.get("content", [])
+        if not isinstance(content, list):
+            raise ValueError("Anthropic response content must be a list")
+
+        for block in content:
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and block.get("name") == "set_light_mode"
+            ):
+                tool_input = block.get("input")
+                if not isinstance(tool_input, dict):
+                    raise ValueError("Anthropic tool input must be an object")
+                return tool_input
+
+        raise ValueError("Anthropic response missing set_light_mode tool_use")
+
     def _build_context_message(self, user_message: str, context: dict | None) -> str:
         """Inject context into user message. Uses explicit None checks for zero values."""
         if not context:
@@ -412,8 +539,8 @@ class AIAgent:
         if self.api_key:
             try:
                 return await self._llm_summary(session_data)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"AI report summary failed; using fallback: {type(exc).__name__}: {exc}")
         return self._fallback_summary(session_data)
 
     async def _llm_summary(self, data: dict) -> str:
@@ -423,6 +550,11 @@ class AIAgent:
             low_light=data.get("lowLightEvents", 0),
             away=data.get("awayEvents", 0),
         )
+        if self.provider == "anthropic":
+            return await self._anthropic_summary(prompt)
+        return await self._openai_compatible_summary(prompt)
+
+    async def _openai_compatible_summary(self, prompt: str) -> str:
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.post(
                 f"{self.api_base}/chat/completions",
@@ -446,6 +578,35 @@ class AIAgent:
                 raise ValueError("Empty report summary from LLM")
 
             return content.strip()
+
+    async def _anthropic_summary(self, prompt: str) -> str:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(
+                self._anthropic_messages_url(),
+                headers=self._anthropic_headers(),
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.7,
+                    "max_tokens": 150,
+                },
+            )
+            response.raise_for_status()
+
+            payload = response.json()
+            content = payload.get("content", [])
+            if not isinstance(content, list):
+                raise ValueError("Anthropic response content must be a list")
+
+            text_parts = [
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            text = "".join(text_parts).strip()
+            if not text:
+                raise ValueError("Empty report summary from Anthropic LLM")
+            return text
 
     def _fallback_summary(self, data: dict) -> str:
         duration = data.get("duration", 0)

@@ -293,7 +293,7 @@ class TestAILightContract:
         assert status_response.json()["data"] == {
             "mode": "relax_breath",
             "brightness": 120,
-            "color": "#ffffff",
+            "color": "#4488ff",
             "effect": "breathing",
         }
 

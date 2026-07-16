@@ -1,267 +1,827 @@
 /**
- * 心光伴学 — ESP32 Hardware Firmware
+ * Xin Guang Study Lamp - ESP32 firmware.
  *
- * Controls WS2812B RGB LED ring and reads BH1750 ambient light sensor.
- * Communicates with backend via HTTP REST API over WiFi.
+ * Hardware:
+ *   WS2812B DIN -> GPIO23 (through a 330 ohm resistor)
+ *   BH1750 SDA  -> GPIO21
+ *   BH1750 SCL  -> GPIO22
+ *   OLED SDA    -> GPIO21
+ *   OLED SCL    -> GPIO22
+ *   Buzzer IN   -> GPIO19 (active high)
  *
- * Pin connections:
- *   WS2812B DIN → GPIO18 (via 330Ω resistor)
- *   BH1750 SDA  → GPIO21
- *   BH1750 SCL  → GPIO22
+ * The firmware uploads ambient light data and polls the backend for the
+ * frozen light status contract:
+ *   {mode, brightness, color, effect}
  */
-
 #include <Arduino.h>
-#include <WiFi.h>
-#include <HTTPClient.h>
+#include <ArduinoJson.h>
 #include <FastLED.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include <BH1750.h>
+#include <HTTPClient.h>
+#include <WiFi.h>
 #include <Wire.h>
+#include <time.h>
 
-// ==================== Configuration ====================
-const char* WIFI_SSID     = "YOUR_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* BACKEND_URL   = "http://192.168.1.100:8000";  // Change to your backend IP
+// Adafruit_GFX defines generic BLACK/WHITE macros. FastLED is included first
+// and this firmware uses SSD1306_WHITE explicitly, so remove the macros before
+// they can leak into the remaining translation unit.
+#ifdef BLACK
+#undef BLACK
+#endif
+#ifdef WHITE
+#undef WHITE
+#endif
 
-// ==================== Pin Definitions ====================
-#define LED_PIN     18
-#define NUM_LEDS    24
-#define BRIGHTNESS  180
+#if __has_include("xg_device_config.h")
+#include "xg_device_config.h"
+#else
+#include "xg_device_config.example.h"
+#endif
+
+// ==================== Hardware ====================
+constexpr uint8_t LED_PIN = 23;
+constexpr uint16_t NUM_LEDS = 24;
+constexpr uint8_t I2C_SDA_PIN = 21;
+constexpr uint8_t I2C_SCL_PIN = 22;
+constexpr uint8_t BUZZER_PIN = 19;
+constexpr uint8_t OLED_ADDRESS = 0x3C;
+constexpr uint8_t BH1750_LOW_ADDRESS = 0x23;
+constexpr uint8_t BH1750_HIGH_ADDRESS = 0x5C;
+constexpr int8_t OLED_RESET_PIN = -1;
+constexpr uint16_t OLED_WIDTH = 128;
+constexpr uint16_t OLED_HEIGHT = 64;
+
+// ==================== Timing ====================
+constexpr unsigned long SENSOR_READ_INTERVAL_MS = 2000;
+constexpr unsigned long SENSOR_UPLOAD_INTERVAL_MS = 10000;
+constexpr unsigned long LIGHT_POLL_INTERVAL_MS = 2000;
+constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
+constexpr unsigned long OFFLINE_SYNC_RETRY_INTERVAL_MS = 10000;
+constexpr unsigned long BH1750_RETRY_INTERVAL_MS = 5000;
+constexpr unsigned long OLED_REFRESH_INTERVAL_MS = 500;
+constexpr unsigned long ALERT_BEEP_DURATION_MS = 180;
+constexpr uint16_t HTTP_TIMEOUT_MS = 1500;
+constexpr uint8_t BH1750_MAX_READ_FAILURES = 3;
+constexpr size_t LUX_FILTER_SIZE = 5;
+constexpr size_t LUX_FILTER_MIN_SAMPLES = 3;
+
+// Failed uploads occur every 10 seconds, so 180 entries preserve 30 minutes.
+constexpr size_t OFFLINE_BUFFER_CAPACITY = 180;
+
+// ==================== Forward declarations ====================
+void connectWifi();
+void updateWifiState(unsigned long now);
+void initializeClock();
+void scanI2cBus();
+bool i2cAddressPresent(uint8_t address);
+bool initializeLightSensor();
+void addLuxSample(float reading);
+float filteredLux();
+void readSensors();
+void updateOled(unsigned long now, bool force = false);
+void drawOledStatus();
+bool uploadSensorData();
+void pollLightStatus();
+bool setLightMode(
+    const String& mode,
+    int brightness,
+    const String& color,
+    const String& effect
+);
+void updateEffects();
+void renderStableLight();
+void startAlertBeep();
+void updateBuzzer(unsigned long now);
+void addOfflineSnapshot(float lux);
+void syncOfflineData();
+bool isValidMode(const String& mode);
+bool isValidEffect(const String& effect);
+bool parseHexColor(const String& hex, CRGB& color);
+CRGB defaultColorForMode(const String& mode);
+bool postJson(const String& path, const String& payload);
+bool isSuccessfulApiResponse(int httpCode, const String& response);
+bool formatTimestamp(time_t timestamp, char* output, size_t outputSize);
+bool clockReady();
+bool runtimeConfigReady();
 
 // ==================== Globals ====================
 CRGB leds[NUM_LEDS];
 BH1750 lightSensor;
+Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, OLED_RESET_PIN);
+bool lightSensorReady = false;
+bool lightReadingValid = false;
+bool oledReady = false;
+bool wifiConnected = false;
+uint8_t activeBh1750Address = 0;
+uint8_t consecutiveBh1750Failures = 0;
 
-// Light state
-String currentMode   = "focus";
-int    currentBrightness = 180;
-String currentColor  = "white";
+String currentMode = "focus_white";
+int currentBrightness = 180;
+String currentColor = "#ffffff";
 String currentEffect = "stable";
+CRGB currentBaseColor = CRGB::White;
 
-// Sensor data
-float  ambientLux  = 0;
+float ambientLux = 0.0F;
+float lastValidAmbientLux = 0.0F;
+float luxSamples[LUX_FILTER_SIZE] = {};
+size_t luxSampleCount = 0;
+size_t luxSampleIndex = 0;
 unsigned long lastSensorRead = 0;
 unsigned long lastDataUpload = 0;
+unsigned long lastLightPoll = 0;
+unsigned long lastWifiRetry = 0;
+unsigned long lastOfflineSyncAttempt = 0;
+unsigned long lastBh1750InitAttempt = 0;
+unsigned long lastEffectUpdate = 0;
+unsigned long lastOledRefresh = 0;
+unsigned long buzzerStopAt = 0;
+uint8_t breathingPhase = 0;
+bool blinkOn = true;
+bool buzzerActive = false;
 
-// Buffered data for offline sync
 struct SensorSnapshot {
-  float lux;
-  unsigned long timestamp;
+  uint16_t lux;
+  time_t capturedAt;
 };
-SensorSnapshot offlineBuffer[180];  // ~30 min at 10s intervals
-int offlineBufferIndex = 0;
-bool wifiConnected = false;
+
+SensorSnapshot offlineBuffer[OFFLINE_BUFFER_CAPACITY];
+size_t offlineBufferStart = 0;
+size_t offlineBufferCount = 0;
 
 // ==================== Setup ====================
 void setup() {
   Serial.begin(115200);
+  // The verified three-device build allowed the shared I2C devices to finish
+  // powering up before the first address probe.
+  delay(1000);
 
-  // Init LED strip
+  Serial.println("AI Study Lamp hardware initialization");
+
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  Wire.setClock(100000);
+
   FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
-  FastLED.setBrightness(BRIGHTNESS);
+  FastLED.setBrightness(currentBrightness);
   fill_solid(leds, NUM_LEDS, CRGB::Black);
   FastLED.show();
 
-  // Init I2C for BH1750
-  Wire.begin(21, 22);
-  lightSensor.begin(BH1750::CONTINUOUS_HIGH_RES_MODE);
-  Serial.println("BH1750 initialized");
+  scanI2cBus();
 
-  // Connect WiFi
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Connecting to WiFi");
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 40) {
-    delay(500);
-    Serial.print(".");
-    attempts++;
+  oledReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDRESS);
+  Serial.println(oledReady ? "OLED initialized at 0x3C" : "OLED initialization failed");
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("AI Study Lamp");
+    display.println("Starting...");
+    display.display();
   }
 
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiConnected = true;
-    Serial.println("\nWiFi connected");
-    Serial.print("IP: ");
-    Serial.println(WiFi.localIP());
+  // Match the previously verified startup sequence: initialize the OLED first,
+  // then give the shared bus and BH1750 another short settling interval.
+  delay(300);
+  lightSensorReady = initializeLightSensor();
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  setLightMode("focus_white", 180, "#ffffff", "stable");
+
+  if (runtimeConfigReady()) {
+    connectWifi();
   } else {
-    Serial.println("\nWiFi failed — running in offline mode");
+    Serial.println(
+        "Network configuration missing. Copy xg_device_config.example.h to "
+        "xg_device_config.h "
+        "and set Wi-Fi plus backend LAN address."
+    );
   }
-
-  // Initial LED state
-  setLightMode("focus", 180, "white", "stable");
 }
 
-// ==================== Main Loop ====================
+// ==================== Main loop ====================
 void loop() {
-  unsigned long now = millis();
+  const unsigned long now = millis();
+  updateWifiState(now);
 
-  // Check WiFi reconnection
-  if (!wifiConnected && WiFi.status() == WL_CONNECTED) {
-    wifiConnected = true;
-    Serial.println("WiFi reconnected");
-    syncOfflineData();
-  } else if (wifiConnected && WiFi.status() != WL_CONNECTED) {
-    wifiConnected = false;
-    Serial.println("WiFi disconnected — buffering data locally");
-  }
-
-  // Read sensor every 2 seconds
-  if (now - lastSensorRead > 2000) {
+  if (now - lastSensorRead >= SENSOR_READ_INTERVAL_MS) {
     lastSensorRead = now;
     readSensors();
   }
 
-  // Upload data every 10 seconds
-  if (now - lastDataUpload > 10000) {
+  if (now - lastDataUpload >= SENSOR_UPLOAD_INTERVAL_MS) {
     lastDataUpload = now;
     uploadSensorData();
   }
 
-  // Update LED effects
+  if (wifiConnected && now - lastLightPoll >= LIGHT_POLL_INTERVAL_MS) {
+    lastLightPoll = now;
+    pollLightStatus();
+  }
+
+  if (
+      wifiConnected
+      && offlineBufferCount > 0
+      && now - lastOfflineSyncAttempt >= OFFLINE_SYNC_RETRY_INTERVAL_MS
+  ) {
+    lastOfflineSyncAttempt = now;
+    syncOfflineData();
+  }
+
   updateEffects();
-
-  // Poll for light commands from backend
-  if (wifiConnected) {
-    pollCommands();
-  }
-
-  delay(100);
+  updateBuzzer(now);
+  updateOled(now);
+  delay(10);
 }
 
-// ==================== Sensor Reading ====================
-void readSensors() {
-  ambientLux = lightSensor.readLightLevel();
-  if (ambientLux < 0) ambientLux = 0;
+// ==================== Wi-Fi ====================
+bool runtimeConfigReady() {
+  return strlen(WIFI_SSID) > 0
+      && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0
+      && strlen(BACKEND_URL) > 0
+      && String(BACKEND_URL).indexOf("YOUR_BACKEND") < 0;
+}
 
-  Serial.printf("Light: %.1f lux\n", ambientLux);
+void connectWifi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  Serial.printf("Connecting to Wi-Fi: %s\n", WIFI_SSID);
+}
 
-  // Buffer for offline sync
-  if (offlineBufferIndex < 180) {
-    offlineBuffer[offlineBufferIndex++] = {ambientLux, millis()};
+void updateWifiState(unsigned long now) {
+  const bool connectedNow = WiFi.status() == WL_CONNECTED;
+
+  if (connectedNow && !wifiConnected) {
+    wifiConnected = true;
+    Serial.printf("Wi-Fi connected, IP: %s\n", WiFi.localIP().toString().c_str());
+    initializeClock();
+    lastOfflineSyncAttempt = now;
+    syncOfflineData();
+    return;
+  }
+
+  if (!connectedNow && wifiConnected) {
+    wifiConnected = false;
+    Serial.println("Wi-Fi disconnected; failed uploads will be buffered");
+  }
+
+  if (
+      !connectedNow
+      && runtimeConfigReady()
+      && now - lastWifiRetry >= WIFI_RETRY_INTERVAL_MS
+  ) {
+    lastWifiRetry = now;
+    Serial.println("Retrying Wi-Fi connection");
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   }
 }
 
-// ==================== Data Upload ====================
-void uploadSensorData() {
-  if (!wifiConnected) return;
+void initializeClock() {
+  // Backend interprets timestamp strings as Beijing local time.
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
+}
 
-  HTTPClient http;
-  String url = String(BACKEND_URL) + "/api/sensor/light";
-  http.begin(url);
-  http.addHeader("Content-Type", "application/json");
+bool clockReady() {
+  return time(nullptr) > 1700000000;
+}
 
-  String payload = "{";
-  payload += "\"deviceId\":\"xg_lamp_001\",";
-  payload += "\"ambientLight\":" + String((int)ambientLux) + ",";
-  payload += "\"timestamp\":\"" + getTimestamp() + "\"";
-  payload += "}";
+// ==================== Ambient light ====================
+void scanI2cBus() {
+  uint8_t deviceCount = 0;
+  Serial.println("Scanning I2C bus...");
 
-  int code = http.POST(payload);
-  if (code > 0) {
-    Serial.printf("Upload OK: %d\n", code);
+  for (uint8_t address = 1; address < 127; ++address) {
+    Wire.beginTransmission(address);
+    const uint8_t result = Wire.endTransmission();
+    if (result == 0) {
+      Serial.printf("I2C device found at 0x%02X\n", address);
+      ++deviceCount;
+    }
+  }
+
+  if (deviceCount == 0) {
+    Serial.println("No I2C devices found");
   } else {
-    Serial.printf("Upload failed: %s\n", http.errorToString(code).c_str());
+    Serial.printf("I2C scan complete: %u device(s)\n", deviceCount);
   }
-  http.end();
 }
 
-// ==================== Command Polling ====================
-void pollCommands() {
+bool i2cAddressPresent(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission() == 0;
+}
+
+bool initializeLightSensor() {
+  lastBh1750InitAttempt = millis();
+  const uint8_t candidateAddresses[] = {
+      BH1750_LOW_ADDRESS,
+      BH1750_HIGH_ADDRESS,
+  };
+
+  for (const uint8_t address : candidateAddresses) {
+    if (!i2cAddressPresent(address)) {
+      continue;
+    }
+
+    if (
+        lightSensor.begin(
+            BH1750::CONTINUOUS_HIGH_RES_MODE,
+            address
+        )
+    ) {
+      activeBh1750Address = address;
+      consecutiveBh1750Failures = 0;
+      Serial.printf("BH1750 initialized at 0x%02X\n", address);
+      return true;
+    }
+
+    Serial.printf("BH1750 responded at 0x%02X but initialization failed\n", address);
+  }
+
+  activeBh1750Address = 0;
+  Serial.println("BH1750 not detected at 0x23 or 0x5C; retrying every 5 seconds");
+  return false;
+}
+
+void addLuxSample(float reading) {
+  luxSamples[luxSampleIndex] = reading;
+  luxSampleIndex = (luxSampleIndex + 1) % LUX_FILTER_SIZE;
+  if (luxSampleCount < LUX_FILTER_SIZE) {
+    ++luxSampleCount;
+  }
+}
+
+float filteredLux() {
+  float sorted[LUX_FILTER_SIZE];
+  for (size_t i = 0; i < luxSampleCount; ++i) {
+    sorted[i] = luxSamples[i];
+  }
+
+  for (size_t i = 1; i < luxSampleCount; ++i) {
+    const float value = sorted[i];
+    size_t position = i;
+    while (position > 0 && sorted[position - 1] > value) {
+      sorted[position] = sorted[position - 1];
+      --position;
+    }
+    sorted[position] = value;
+  }
+
+  const size_t middle = luxSampleCount / 2;
+  if (luxSampleCount % 2 == 0) {
+    return (sorted[middle - 1] + sorted[middle]) / 2.0F;
+  }
+  return sorted[middle];
+}
+
+void readSensors() {
+  if (!lightSensorReady) {
+    if (millis() - lastBh1750InitAttempt >= BH1750_RETRY_INTERVAL_MS) {
+      lightSensorReady = initializeLightSensor();
+    }
+    return;
+  }
+
+  const float reading = lightSensor.readLightLevel();
+  if (!isfinite(reading) || reading < 0) {
+    ++consecutiveBh1750Failures;
+    Serial.printf(
+        "BH1750 invalid reading: %.2f; retaining %.1f lux\n",
+        reading,
+        lastValidAmbientLux
+    );
+    if (consecutiveBh1750Failures >= BH1750_MAX_READ_FAILURES) {
+      Serial.println("BH1750 read failed repeatedly; switching to reconnect mode");
+      lightSensorReady = false;
+      activeBh1750Address = 0;
+      lastBh1750InitAttempt = millis();
+    }
+    return;
+  }
+
+  consecutiveBh1750Failures = 0;
+  addLuxSample(reading);
+  ambientLux = filteredLux();
+  lastValidAmbientLux = ambientLux;
+  lightReadingValid = true;
+  Serial.printf(
+      "Ambient light: %.1f lux (raw %.1f, samples %u)\n",
+      ambientLux,
+      reading,
+      static_cast<unsigned int>(luxSampleCount)
+  );
+}
+
+bool uploadSensorData() {
+  if (!lightReadingValid || luxSampleCount < LUX_FILTER_MIN_SAMPLES) {
+    Serial.println("Ambient light upload skipped: filter not ready");
+    return false;
+  }
+
+  JsonDocument document;
+  document["deviceId"] = DEVICE_ID;
+  document["ambientLight"] = static_cast<int>(lastValidAmbientLux);
+
+  String payload;
+  serializeJson(document, payload);
+
+  if (!wifiConnected || !postJson("/api/sensor/light", payload)) {
+    addOfflineSnapshot(lastValidAmbientLux);
+    return false;
+  }
+
+  Serial.println("Ambient light upload succeeded");
+  return true;
+}
+
+// ==================== OLED ====================
+void updateOled(unsigned long now, bool force) {
+  if (!oledReady) {
+    return;
+  }
+  if (!force && now - lastOledRefresh < OLED_REFRESH_INTERVAL_MS) {
+    return;
+  }
+
+  lastOledRefresh = now;
+  drawOledStatus();
+}
+
+void drawOledStatus() {
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+
+  display.setCursor(0, 0);
+  display.print("WiFi: ");
+  display.println(wifiConnected ? "Online" : "Offline");
+
+  display.setCursor(0, 14);
+  display.print("Lux: ");
+  if (lightReadingValid) {
+    display.println(lastValidAmbientLux, 1);
+  } else {
+    display.println("Sensor Error");
+  }
+
+  display.setCursor(0, 28);
+  display.print("Mode: ");
+  display.println(currentMode);
+
+  display.setCursor(0, 42);
+  display.print("Buffer: ");
+  display.print(static_cast<unsigned int>(offlineBufferCount));
+  display.print("/");
+  display.println(static_cast<unsigned int>(OFFLINE_BUFFER_CAPACITY));
+
+  display.setCursor(0, 55);
+  if (!lightSensorReady || activeBh1750Address == 0) {
+    display.print("BH: Missing");
+  } else if (wifiConnected) {
+    display.print("IP: ");
+    display.print(WiFi.localIP().toString());
+  } else {
+    display.printf("BH: 0x%02X", activeBh1750Address);
+  }
+  display.display();
+}
+
+// ==================== Backend light status ====================
+void pollLightStatus() {
   HTTPClient http;
-  String url = String(BACKEND_URL) + "/api/light/status";
-  http.begin(url);
-  int code = http.GET();
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
 
-  if (code == 200) {
-    // Parse response for light commands
-    // In production, use ArduinoJson or a WebSocket approach
-    String response = http.getString();
-    Serial.println("Status: " + response);
+  const String url = String(BACKEND_URL) + "/api/light/status";
+  if (!http.begin(url)) {
+    Serial.println("Light status request initialization failed");
+    return;
   }
+
+  const int httpCode = http.GET();
+  const String response = httpCode > 0 ? http.getString() : "";
   http.end();
+
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.printf("Light status request failed: HTTP %d\n", httpCode);
+    return;
+  }
+
+  JsonDocument document;
+  const DeserializationError error = deserializeJson(document, response);
+  if (error) {
+    Serial.printf("Light status JSON error: %s\n", error.c_str());
+    return;
+  }
+
+  const int businessCode = document["code"] | -1;
+  JsonObjectConst data = document["data"].as<JsonObjectConst>();
+  if (businessCode != 0 || data.isNull()) {
+    Serial.printf("Light status business error: %d\n", businessCode);
+    return;
+  }
+
+  const String mode = data["mode"] | "";
+  const int brightness = data["brightness"] | -1;
+  const String color = data["color"] | "";
+  const String effect = data["effect"] | "";
+
+  if (
+      mode == currentMode
+      && brightness == currentBrightness
+      && color == currentColor
+      && effect == currentEffect
+  ) {
+    return;
+  }
+
+  setLightMode(mode, brightness, color, effect);
 }
 
-// ==================== Light Control ====================
-void setLightMode(String mode, int brightness, String color, String effect) {
+// ==================== LED control ====================
+bool isValidMode(const String& mode) {
+  return mode == "focus_white"
+      || mode == "night_warm"
+      || mode == "eye_care"
+      || mode == "relax_breath"
+      || mode == "alert_blink"
+      || mode == "eco_dim";
+}
+
+bool isValidEffect(const String& effect) {
+  return effect == "stable" || effect == "breathing" || effect == "blink";
+}
+
+bool parseHexColor(const String& hex, CRGB& color) {
+  if (hex.length() != 7 || hex.charAt(0) != '#') {
+    return false;
+  }
+
+  const String digits = hex.substring(1);
+  char* end = nullptr;
+  const long value = strtol(digits.c_str(), &end, 16);
+  if (end == nullptr || *end != '\0') {
+    return false;
+  }
+
+  color = CRGB(
+      static_cast<uint8_t>((value >> 16) & 0xFF),
+      static_cast<uint8_t>((value >> 8) & 0xFF),
+      static_cast<uint8_t>(value & 0xFF)
+  );
+  return true;
+}
+
+CRGB defaultColorForMode(const String& mode) {
+  if (mode == "night_warm") {
+    return CRGB(255, 153, 51);
+  }
+  if (mode == "eye_care") {
+    return CRGB(184, 216, 255);
+  }
+  if (mode == "relax_breath") {
+    return CRGB(68, 136, 255);
+  }
+  if (mode == "alert_blink") {
+    return CRGB(255, 68, 68);
+  }
+  return CRGB::White;
+}
+
+bool setLightMode(
+    const String& mode,
+    int brightness,
+    const String& color,
+    const String& effect
+) {
+  if (!isValidMode(mode)) {
+    Serial.printf("Rejected unknown light mode: %s\n", mode.c_str());
+    return false;
+  }
+  if (!isValidEffect(effect)) {
+    Serial.printf("Rejected unknown light effect: %s\n", effect.c_str());
+    return false;
+  }
+  if (brightness < 0 || brightness > 255) {
+    Serial.printf("Rejected invalid brightness: %d\n", brightness);
+    return false;
+  }
+
+  CRGB parsedColor;
+  if (!parseHexColor(color, parsedColor)) {
+    parsedColor = defaultColorForMode(mode);
+    Serial.printf("Invalid color %s; using mode fallback\n", color.c_str());
+  }
+
+  const bool enteringAlert =
+      mode == "alert_blink" && currentMode != "alert_blink";
+
   currentMode = mode;
   currentBrightness = brightness;
   currentColor = color;
   currentEffect = effect;
+  currentBaseColor = parsedColor;
+  breathingPhase = 0;
+  blinkOn = true;
+  lastEffectUpdate = 0;
 
-  FastLED.setBrightness(brightness);
-
-  if (mode == "focus") {
-    fill_solid(leds, NUM_LEDS, CRGB::White);
-  } else if (mode == "night") {
-    fill_solid(leds, NUM_LEDS, CRGB(255, 200, 100));  // Warm white
-  } else if (mode == "supplement") {
-    fill_solid(leds, NUM_LEDS, CRGB::White);
-  } else if (mode == "relax") {
-    fill_solid(leds, NUM_LEDS, CRGB(255, 150, 50));  // Warm amber
-  } else if (mode == "eco") {
-    fill_solid(leds, NUM_LEDS, CRGB::Black);
+  if (currentEffect == "stable") {
+    renderStableLight();
+  } else {
+    FastLED.setBrightness(currentBrightness);
+    fill_solid(leds, NUM_LEDS, currentBaseColor);
+    FastLED.show();
   }
 
+  Serial.printf(
+      "Applied light: mode=%s brightness=%d color=%s effect=%s\n",
+      currentMode.c_str(),
+      currentBrightness,
+      currentColor.c_str(),
+      currentEffect.c_str()
+  );
+  if (enteringAlert) {
+    startAlertBeep();
+  }
+  updateOled(millis(), true);
+  return true;
+}
+
+void renderStableLight() {
+  FastLED.setBrightness(currentBrightness);
+  fill_solid(leds, NUM_LEDS, currentBaseColor);
   FastLED.show();
-  Serial.printf("Light: %s, %d, %s\n", mode.c_str(), brightness, color.c_str());
 }
 
-// ==================== LED Effects ====================
 void updateEffects() {
-  static unsigned long lastEffect = 0;
-  static uint8_t breathePhase = 0;
+  const unsigned long now = millis();
 
-  if (currentEffect == "warm_breathing") {
-    if (millis() - lastEffect > 30) {
-      lastEffect = millis();
-      breathePhase++;
-      uint8_t val = sin8(breathePhase);
-      uint8_t r = map(val, 0, 255, 100, 255);
-      uint8_t g = map(val, 0, 255, 30, 150);
-      uint8_t b = map(val, 0, 255, 10, 50);
-      fill_solid(leds, NUM_LEDS, CRGB(r, g, b));
-      FastLED.show();
-    }
+  if (currentEffect == "breathing" && now - lastEffectUpdate >= 30) {
+    lastEffectUpdate = now;
+    breathingPhase++;
+    const uint8_t scale = map(sin8(breathingPhase), 0, 255, 35, 255);
+    CRGB frameColor = currentBaseColor;
+    frameColor.nscale8_video(scale);
+    FastLED.setBrightness(currentBrightness);
+    fill_solid(leds, NUM_LEDS, frameColor);
+    FastLED.show();
+    return;
   }
 
-  if (currentEffect == "blink") {
-    if (millis() - lastEffect > 500) {
-      lastEffect = millis();
-      static bool on = false;
-      on = !on;
-      fill_solid(leds, NUM_LEDS, on ? CRGB::White : CRGB::Black);
-      FastLED.show();
-    }
+  if (currentEffect == "blink" && now - lastEffectUpdate >= 500) {
+    lastEffectUpdate = now;
+    blinkOn = !blinkOn;
+    FastLED.setBrightness(currentBrightness);
+    fill_solid(leds, NUM_LEDS, blinkOn ? currentBaseColor : CRGB::Black);
+    FastLED.show();
   }
 }
 
-// ==================== Offline Sync ====================
-void syncOfflineData() {
-  if (offlineBufferIndex == 0) return;
+// ==================== Buzzer ====================
+void startAlertBeep() {
+  digitalWrite(BUZZER_PIN, HIGH);
+  buzzerActive = true;
+  buzzerStopAt = millis() + ALERT_BEEP_DURATION_MS;
+  Serial.println("Buzzer alert started");
+}
 
-  Serial.printf("Syncing %d offline records...\n", offlineBufferIndex);
+void updateBuzzer(unsigned long now) {
+  if (
+      buzzerActive
+      && static_cast<long>(now - buzzerStopAt) >= 0
+  ) {
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerActive = false;
+    Serial.println("Buzzer alert stopped");
+  }
+}
+
+// ==================== Offline buffering ====================
+void addOfflineSnapshot(float lux) {
+  const size_t writeIndex =
+      (offlineBufferStart + offlineBufferCount) % OFFLINE_BUFFER_CAPACITY;
+  const SensorSnapshot snapshot = {
+      static_cast<uint16_t>(constrain(static_cast<int>(lux), 0, 65535)),
+      clockReady() ? time(nullptr) : 0,
+  };
+
+  if (offlineBufferCount < OFFLINE_BUFFER_CAPACITY) {
+    offlineBuffer[writeIndex] = snapshot;
+    offlineBufferCount++;
+  } else {
+    offlineBuffer[offlineBufferStart] = snapshot;
+    offlineBufferStart = (offlineBufferStart + 1) % OFFLINE_BUFFER_CAPACITY;
+  }
+
+  Serial.printf(
+      "Buffered failed light upload (%u/%u)\n",
+      static_cast<unsigned int>(offlineBufferCount),
+      static_cast<unsigned int>(OFFLINE_BUFFER_CAPACITY)
+  );
+}
+
+bool formatTimestamp(time_t timestamp, char* output, size_t outputSize) {
+  if (timestamp <= 0) {
+    return false;
+  }
+
+  struct tm timeInfo;
+  localtime_r(&timestamp, &timeInfo);
+  return strftime(output, outputSize, "%Y-%m-%d %H:%M:%S", &timeInfo) > 0;
+}
+
+void syncOfflineData() {
+  if (!wifiConnected || offlineBufferCount == 0) {
+    return;
+  }
+  if (!clockReady()) {
+    Serial.println("Offline sync waiting for NTP time");
+    return;
+  }
+
+  JsonDocument document;
+  document["deviceId"] = DEVICE_ID;
+  JsonArray records = document["records"].to<JsonArray>();
+
+  for (size_t i = 0; i < offlineBufferCount; i++) {
+    const size_t index = (offlineBufferStart + i) % OFFLINE_BUFFER_CAPACITY;
+    SensorSnapshot& snapshot = offlineBuffer[index];
+    if (snapshot.capturedAt <= 0) {
+      snapshot.capturedAt = time(nullptr);
+    }
+
+    char timestamp[20];
+    if (!formatTimestamp(snapshot.capturedAt, timestamp, sizeof(timestamp))) {
+      continue;
+    }
+
+    JsonObject record = records.add<JsonObject>();
+    record["ambientLight"] = snapshot.lux;
+    record["timestamp"] = timestamp;
+  }
+
+  if (records.size() == 0) {
+    return;
+  }
+
+  String payload;
+  payload.reserve(records.size() * 72 + 64);
+  serializeJson(document, payload);
+
+  if (!postJson("/api/sensor/sync", payload)) {
+    Serial.println("Offline sync failed; records retained");
+    return;
+  }
+
+  Serial.printf(
+      "Offline sync succeeded: %u records\n",
+      static_cast<unsigned int>(records.size())
+  );
+  offlineBufferStart = 0;
+  offlineBufferCount = 0;
+}
+
+// ==================== HTTP helpers ====================
+bool isSuccessfulApiResponse(int httpCode, const String& response) {
+  if (httpCode < 200 || httpCode >= 300) {
+    return false;
+  }
+
+  JsonDocument document;
+  const DeserializationError error = deserializeJson(document, response);
+  if (error) {
+    return false;
+  }
+  return (document["code"] | -1) == 0;
+}
+
+bool postJson(const String& path, const String& payload) {
+  if (!wifiConnected) {
+    return false;
+  }
 
   HTTPClient http;
-  String url = String(BACKEND_URL) + "/api/sensor/light";
-  http.begin(url);
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+
+  const String url = String(BACKEND_URL) + path;
+  if (!http.begin(url)) {
+    return false;
+  }
   http.addHeader("Content-Type", "application/json");
 
-  int synced = 0;
-  for (int i = 0; i < offlineBufferIndex; i++) {
-    String payload = "{";
-    payload += "\"deviceId\":\"xg_lamp_001\",";
-    payload += "\"ambientLight\":" + String((int)offlineBuffer[i].lux) + ",";
-    payload += "\"timestamp\":\"" + String(offlineBuffer[i].timestamp) + "\"";
-    payload += "}";
-    int code = http.POST(payload);
-    if (code > 0) synced++;
-  }
+  const int httpCode = http.POST(payload);
+  const String response = httpCode > 0 ? http.getString() : "";
   http.end();
 
-  offlineBufferIndex = 0;
-  Serial.printf("Synced %d records\n", synced);
-}
-
-// ==================== Helpers ====================
-String getTimestamp() {
-  // Simplified timestamp; in production, use NTP
-  return String(millis());
+  if (!isSuccessfulApiResponse(httpCode, response)) {
+    Serial.printf("POST %s failed: HTTP %d\n", path.c_str(), httpCode);
+    return false;
+  }
+  return true;
 }

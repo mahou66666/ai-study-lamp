@@ -26,6 +26,14 @@ describe('frontend contracts', () => {
       'blink',
       'stable',
     ])
+    expect(LIGHT_MODES.map((item) => item.color)).toEqual([
+      '#ffffff',
+      '#ff9933',
+      '#b8d8ff',
+      '#4488ff',
+      '#ff4444',
+      '#ffffff',
+    ])
     expect(LIGHT_MODES.every((item) => /^#[0-9a-f]{6}$/i.test(item.color))).toBe(true)
   })
 

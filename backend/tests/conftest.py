@@ -46,6 +46,7 @@ def _reset_singletons():
         "mode": "focus_white", "brightness": 180,
         "color": "#ffffff", "effect": "stable",
     }
+    light_service._current_source = "rule"
     sensor_service._rule_engine._last_rest_remind.clear()
     ai_service._agent._sessions.clear()
     yield
@@ -53,6 +54,7 @@ def _reset_singletons():
         "mode": "focus_white", "brightness": 180,
         "color": "#ffffff", "effect": "stable",
     }
+    light_service._current_source = "rule"
     sensor_service._rule_engine._last_rest_remind.clear()
     ai_service._agent._sessions.clear()
 
